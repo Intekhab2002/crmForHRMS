@@ -1,149 +1,100 @@
+import { classifyRun } from "../calculators/slaRunClassification.js";
+import {
+  average,
+  maximum,
+  median,
+  percentage,
+  toFiniteNumber,
+} from "../utils/statistics.js";
+import { isAtOrBefore, requireCutoffTime } from "../utils/runKey.js";
 
-function toNumber(value, fallback = 0) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
+function secondsToMinutes(seconds) {
+  return seconds == null ? null : toFiniteNumber(seconds) / 60;
 }
 
-function average(values) {
-  return values.length
-    ? values.reduce((sum, value) => sum + value, 0) / values.length
-    : null;
-}
+/** Episodes that began by the cut-off, with their state as at the cut-off. */
+export function normalizeEpisodes(episodes, cutoffTime) {
+  const normalized = [];
 
-function median(values) {
-  if (!values.length) return null;
+  for (const episode of episodes) {
+    if (!isAtOrBefore(episode.breached_at, cutoffTime)) continue;
 
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
+    const clearedAtCutoff = isAtOrBefore(episode.cleared_at, cutoffTime);
 
-  return sorted.length % 2
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-function episodeElapsedMinutes(episode, field) {
-  const seconds = episode[field];
-
-  return seconds == null ? null : toNumber(seconds) / 60;
-}
-
-function normalizeEpisodes(episodes, cutoff) {
-  const cutoffTime = new Date(cutoff).getTime();
-
-  return episodes
-    .filter((episode) => {
-      const breachedAt = new Date(episode.breached_at).getTime();
-
-      return (
-        Number.isFinite(breachedAt) &&
-        breachedAt <= cutoffTime
-      );
-    })
-    .map((episode) => {
-      const clearedAtTime = episode.cleared_at
-        ? new Date(episode.cleared_at).getTime()
-        : null;
-
-      const clearedAtCutoff =
-        clearedAtTime != null &&
-        Number.isFinite(clearedAtTime) &&
-        clearedAtTime <= cutoffTime;
-
-      return {
-        ...episode,
-        isActiveAtCutoff: !clearedAtCutoff,
-        elapsedBusinessMinutesAtBreach:
-          episodeElapsedMinutes(
-            episode,
-            "elapsed_business_seconds_at_breach",
-          ),
-        elapsedBusinessMinutesAtClearance: clearedAtCutoff
-          ? episodeElapsedMinutes(
-              episode,
-              "elapsed_business_seconds_at_clear",
-            )
-          : null,
-        clearedAtCutoff: clearedAtCutoff
-          ? episode.cleared_at
-          : null,
-      };
+    normalized.push({
+      ...episode,
+      isActiveAtCutoff: !clearedAtCutoff,
+      elapsedBusinessMinutesAtBreach: secondsToMinutes(
+        episode.elapsed_business_seconds_at_breach,
+      ),
+      elapsedBusinessMinutesAtClearance: clearedAtCutoff
+        ? secondsToMinutes(episode.elapsed_business_seconds_at_clear)
+        : null,
+      clearedAtCutoff: clearedAtCutoff ? episode.cleared_at : null,
     });
+  }
+
+  return normalized;
 }
 
+/** Pure aggregation (no database access): run- and episode-level breaches. */
 export function buildBreachAnalysis(
   runs,
   breachEpisodes = [],
   dataCutoff = new Date().toISOString(),
 ) {
-  const breachedRuns = runs.filter((run) => {
-    const target = toNumber(run.target_resolution_minutes);
-    const elapsed = toNumber(run.elapsed_business_minutes);
+  const cutoffTime = requireCutoffTime(dataCutoff);
 
-    return (
-      run.status === "BREACHED" ||
-      (target > 0 && elapsed > target)
-    );
-  });
+  const rows = [];
+  for (const run of runs) {
+    if (!classifyRun(run).breached) continue;
 
-  const runRows = breachedRuns.map((run) => ({
-    ...run,
-    breachMinutes: Math.max(
-      toNumber(run.elapsed_business_minutes) -
-        toNumber(run.target_resolution_minutes),
-      0,
-    ),
-  }));
+    rows.push({
+      ...run,
+      breachMinutes: Math.max(
+        toFiniteNumber(run.elapsed_business_minutes) -
+          toFiniteNumber(run.target_resolution_minutes),
+        0,
+      ),
+    });
+  }
 
-  const episodes = normalizeEpisodes(
-    breachEpisodes,
-    dataCutoff,
-  );
+  const episodes = normalizeEpisodes(breachEpisodes, cutoffTime);
+  const breachDurations = rows.map((row) => row.breachMinutes);
 
-  const activeEpisodes = episodes.filter(
-    (episode) => episode.isActiveAtCutoff,
-  );
+  let activeBreachEpisodes = 0;
+  const elapsedAtBreach = [];
+  const elapsedAtClearance = [];
 
-  const clearedEpisodes = episodes.filter(
-    (episode) => !episode.isActiveAtCutoff,
-  );
+  for (const episode of episodes) {
+    if (episode.isActiveAtCutoff) activeBreachEpisodes += 1;
 
-  const breachDurations = runRows.map(
-    (row) => row.breachMinutes,
-  );
-
-  const elapsedAtBreach = episodes
-    .map((episode) => episode.elapsedBusinessMinutesAtBreach)
-    .filter((value) => value != null);
-
-  const elapsedAtClearance = clearedEpisodes
-    .map(
-      (episode) =>
-        episode.elapsedBusinessMinutesAtClearance,
-    )
-    .filter((value) => value != null);
+    if (episode.elapsedBusinessMinutesAtBreach != null) {
+      elapsedAtBreach.push(episode.elapsedBusinessMinutesAtBreach);
+    }
+    if (!episode.isActiveAtCutoff && episode.elapsedBusinessMinutesAtClearance != null) {
+      elapsedAtClearance.push(episode.elapsedBusinessMinutesAtClearance);
+    }
+  }
 
   return {
-    // Existing run-level contract.
-    totalBreaches: breachedRuns.length,
-    breachRate: runs.length
-      ? (breachedRuns.length / runs.length) * 100
-      : null,
+    // Run-level contract.
+    totalBreaches: rows.length,
+    breachRate: percentage(rows.length, runs.length),
     averageBreachDuration: average(breachDurations),
     medianBreachDuration: median(breachDurations),
-    maximumBreachDuration: breachDurations.length
-      ? Math.max(...breachDurations)
-      : null,
-    rows: runRows,
+    maximumBreachDuration: maximum(breachDurations),
+    rows,
 
-    // New episode-level contract.
-    totalBreachedRuns: breachedRuns.length,
+    // Episode-level contract.
+    totalBreachedRuns: rows.length,
     totalBreachEpisodes: episodes.length,
-    activeBreachEpisodes: activeEpisodes.length,
-    clearedBreachEpisodes: clearedEpisodes.length,
+    activeBreachEpisodes,
+    clearedBreachEpisodes: episodes.length - activeBreachEpisodes,
     averageElapsedAtBreach: average(elapsedAtBreach),
     averageElapsedAtClearance: average(elapsedAtClearance),
     episodes,
   };
 }
 
-export default Object.freeze({ buildBreachAnalysis });
+export default Object.freeze({ buildBreachAnalysis, normalizeEpisodes });

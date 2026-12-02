@@ -2,6 +2,7 @@ import database from "../../../database/postgres.js";
 import logger from "../../../config/logger.js";
 import engine from "../slaEngine.service.js";
 import workRepository from "./slaWork.repository.js";
+import slaRepository from "../sla.repository.js";
 
 const ACTIVE_STATUSES = ["RUNNING", "BREACHED"];
 const envInt = (name, fallback, min = 1, max = 1_000_000) => {
@@ -30,15 +31,14 @@ export async function enqueueDueActiveSlas({ staleAfterMs = 90_000, limit = 2_00
     [ACTIVE_STATUSES, staleAfterMs, limit],
   );
 
-  let queued = 0;
-  for (const row of result.rows) {
-    await workRepository.enqueueWork({
-      workType: "SYNC_ACTIVE",
+  const queued = await workRepository.enqueueWorkBatch({
+    workType: "SYNC_ACTIVE",
+    items: result.rows.map((row) => ({
       ticketId: row.ticket_id,
       priority: row.last_calculated_at == null ? 10 : 30,
-    });
-    queued += 1;
-  }
+    })),
+  });
+
   return { scanned: result.rowCount, queued };
 }
 
@@ -46,38 +46,76 @@ export async function enqueueDueActiveSlas({ staleAfterMs = 90_000, limit = 2_00
  * Queue records whose runtime is absent for later safe classification.
  * The worker will NOT silently start these at deployment time: historical
  * qualification timestamps must be proven by audit history first.
+ *
+ * Tickets already queued for (or completed) review are skipped, so repeated
+ * scans do not accumulate duplicate review items.
+ *
+ * Returns the last scanned ticket id as a keyset cursor for the next batch.
  */
 export async function enqueueMissingRuntimeReviews({ afterTicketId = null, limit = 500 } = {}) {
   const result = await database.query(
     `SELECT t.id AS ticket_id
        FROM tickets t
-       LEFT JOIN ticket_sla ts ON ts.ticket_id = t.id
-      WHERE ts.ticket_id IS NULL
-        AND ($1::uuid IS NULL OR t.id > $1::uuid)
+      WHERE ($1::uuid IS NULL OR t.id > $1::uuid)
+        AND NOT EXISTS (SELECT 1 FROM ticket_sla ts WHERE ts.ticket_id = t.id)
       ORDER BY t.id
       LIMIT $2`,
     [afterTicketId, limit],
   );
-  for (const row of result.rows) {
-    await workRepository.enqueueWork({
-      workType: "BACKFILL_REVIEW",
-      ticketId: row.ticket_id,
-      priority: 80,
-      payload: { reason: "MISSING_RUNTIME_REQUIRES_HISTORICAL_QUALIFICATION_CHECK" },
-    });
-  }
-  return { scanned: result.rowCount, queued: result.rowCount };
+
+  const candidates = result.rows.map((row) => row.ticket_id);
+
+  const alreadyReviewed = candidates.length
+    ? await database.query(
+        `SELECT DISTINCT ticket_id
+           FROM sla_work_items
+          WHERE work_type = 'BACKFILL_REVIEW'
+            AND ticket_id = ANY($1::uuid[])`,
+        [candidates],
+      )
+    : { rows: [] };
+
+  const reviewed = new Set(alreadyReviewed.rows.map((row) => row.ticket_id));
+
+  const queued = await workRepository.enqueueWorkBatch({
+    workType: "BACKFILL_REVIEW",
+    payload: { reason: "MISSING_RUNTIME_REQUIRES_HISTORICAL_QUALIFICATION_CHECK" },
+    items: candidates
+      .filter((ticketId) => !reviewed.has(ticketId))
+      .map((ticketId) => ({ ticketId, priority: 80 })),
+  });
+
+  return {
+    scanned: result.rowCount,
+    queued,
+    lastTicketId: candidates.at(-1) ?? null,
+  };
+}
+
+const HISTORICAL_QUALIFICATION_REVIEW = Object.freeze({
+  status: "MANUAL_REVIEW",
+  detail: { reason: "HISTORICAL_QUALIFICATION_TIME_NOT_PROVEN" },
+});
+
+async function syncExistingRuntime(item) {
+  const runtime = await engine.syncTicket(item.ticket_id, { now: new Date() });
+  return { status: "SUCCEEDED", detail: { runtimeStatus: runtime?.status ?? null } };
 }
 
 async function processWorkItem(item) {
   if (item.work_type === "SYNC_ACTIVE") {
-    const runtime = await engine.syncTicket(item.ticket_id, { now: new Date() });
-    return { status: "SUCCEEDED", detail: { runtimeStatus: runtime?.status ?? null } };
+    return syncExistingRuntime(item);
   }
 
   if (item.work_type === "RECONCILE_TICKET") {
-    const runtime = await engine.syncTicket(item.ticket_id, { now: new Date() });
-    return { status: "SUCCEEDED", detail: { runtimeStatus: runtime?.status ?? null } };
+    // Reconciliation repairs existing runtimes only. Starting a runtime here
+    // would begin the clock at reconciliation time instead of qualification
+    // time, so tickets without a runtime are routed to manual review.
+    if (!(await slaRepository.oneTicketSla(item.ticket_id))) {
+      return HISTORICAL_QUALIFICATION_REVIEW;
+    }
+
+    return syncExistingRuntime(item);
   }
 
   if (item.work_type === "BACKFILL_REVIEW") {
@@ -88,7 +126,7 @@ async function processWorkItem(item) {
       ticketId: item.ticket_id,
       workItemId: item.id,
     });
-    return { status: "MANUAL_REVIEW", detail: { reason: "HISTORICAL_QUALIFICATION_TIME_NOT_PROVEN" } };
+    return HISTORICAL_QUALIFICATION_REVIEW;
   }
 
   throw new Error(`Unsupported SLA work type: ${item.work_type}`);

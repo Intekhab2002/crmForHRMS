@@ -8,13 +8,38 @@ export function formatDurationMinutes(minutes) {
   return `${hours} hr ${mins} min`;
 }
 
-export function formatRemaining(minutes) {
-  if (minutes == null || !Number.isFinite(Number(minutes))) return "—";
-  const totalSeconds = Math.max(0, Math.round(Number(minutes) * 60));
+/** Formats a number of seconds as an exact HH:MM:SS clock (hours not capped). */
+export function formatClock(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return "—";
+  const totalSeconds = Math.max(0, Math.floor(Number(seconds)));
   const hours = Math.floor(totalSeconds / 3600);
   const mins = Math.floor((totalSeconds % 3600) / 60);
   const secs = totalSeconds % 60;
   return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Formats a minutes value as an exact HH:MM:SS clock. */
+export function formatRemaining(minutes) {
+  if (minutes == null || !Number.isFinite(Number(minutes))) return "—";
+  return formatClock(Math.round(Number(minutes) * 60));
+}
+
+/**
+ * Describes due time (elapsed − target, in seconds): "Due in HH:MM:SS" while
+ * time remains, "Overdue by HH:MM:SS" once the target is exceeded.
+ */
+export function describeDue(dueSeconds) {
+  if (dueSeconds == null || !Number.isFinite(Number(dueSeconds))) {
+    return { label: "Due", value: "—", overdue: false };
+  }
+
+  const overdue = Number(dueSeconds) >= 0;
+
+  return {
+    label: overdue ? "Overdue by" : "Due in",
+    value: formatClock(Math.abs(Number(dueSeconds))),
+    overdue,
+  };
 }
 
 export function formatDateTime(value, locale = undefined) {
@@ -25,11 +50,4 @@ export function formatDateTime(value, locale = undefined) {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
-}
-
-export function formatDate(value) {
-  if (!value) return "—";
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
 }

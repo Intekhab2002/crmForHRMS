@@ -4,7 +4,7 @@ import rbacMiddleware from "../rbac/rbac.middleware.js";
 import { RBAC_PERMISSIONS } from "../rbac/rbac.constants.js";
 import controller from "./sla.controller.js";
 import v from "./sla.validator.js";
-import { holidayExcelUpload } from "./slaHoliday.upload.js";
+import { singleHolidayWorkbook } from "./slaHoliday.upload.js";
 
 const router = Router(),
   { authenticate } = authMiddleware,
@@ -78,7 +78,7 @@ router.put(
   authenticate,
   requirePermission(RBAC_PERMISSIONS.SLA_UPDATE),
   params(v.uuidParamSchema),
-  body(v.policyConfigurationSchema),
+  body(v.policyConfigurationUpdateSchema),
   controller.updatePolicyConfiguration,
 );
 router.post(
@@ -188,7 +188,7 @@ router.post(
   requirePermission(RBAC_PERMISSIONS.SLA_HOLIDAY_CREATE),
   params(v.calendarParamSchema),
   query(v.holidayImportQuerySchema),
-  holidayExcelUpload.single("file"),
+  singleHolidayWorkbook("file"),
   controller.importHolidays,
 );
 

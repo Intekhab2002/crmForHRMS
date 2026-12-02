@@ -1,4 +1,22 @@
 import { heading, paragraph, table } from "../reportPdf.styles.js";
+import reportsConfig from "../../../reports.config.js";
+import { segmentLabelsById } from "../../../utils/segments.js";
+
+/**
+ * PDF appendices are capped so a large report cannot produce a PDF of tens
+ * of thousands of pages (rendered synchronously in memory). The Excel
+ * workbook always contains every row.
+ */
+function limitRows(doc, rows, label) {
+  const limit = reportsConfig.pdfAppendixRowLimit;
+  if (rows.length <= limit) return rows;
+
+  paragraph(
+    doc,
+    `Showing the first ${limit} of ${rows.length} ${label}. The Excel workbook contains the complete list.`,
+  );
+  return rows.slice(0, limit);
+}
 
 export function renderAppendix(doc, data) {
   heading(doc, "15. SLA Run Appendix");
@@ -19,8 +37,7 @@ export function renderAppendix(doc, data) {
       "Activated",
       "Source",
     ],
-    data.runs
-      .slice(0, 5000)
+    limitRows(doc, data.runs, "SLA runs")
       .map((row) => [
         row.ticket_number,
         row.run_number,
@@ -39,16 +56,13 @@ export function renderAppendix(doc, data) {
     (data.runs || []).map((run) => [run.ticket_id, run.ticket_number]),
   );
 
-  const segmentNumbers = new Map();
+  // Labels are numbered over ALL segments, so they match the Excel workbook
+  // even when the PDF appendix is truncated.
+  const segmentLabels = segmentLabelsById(data.segments);
 
-  const segmentRows = (data.segments || []).map((segment) => {
-    const runKey = `${segment.ticket_id}:${segment.run_number}`;
-    const segmentNumber = (segmentNumbers.get(runKey) || 0) + 1;
-
-    segmentNumbers.set(runKey, segmentNumber);
-
+  const segmentRows = limitRows(doc, data.segments || [], "segments").map((segment) => {
     return [
-      `Segment ${segmentNumber}`,
+      segmentLabels.get(String(segment.segment_id)),
       ticketNumberById.get(segment.ticket_id) || "Unknown",
       segment.run_number,
       segment.started_at,

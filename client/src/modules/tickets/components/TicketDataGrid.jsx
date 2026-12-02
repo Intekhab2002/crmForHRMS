@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Button, Paper } from "@mui/material";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 
-import { AppDataGrid } from "../../../components/data-grid";
+import AppDataGrid from "../../../components/data-grid/AppDataGrid";
 import OptionChip from "../../../components/display/OptionChip";
 import { useAuth } from "../../../context/useAuth";
 

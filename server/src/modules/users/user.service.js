@@ -5,6 +5,7 @@
  * ============================================================================
  */
 
+import { isHiddenRole, isHiddenUser } from "../rbac/hiddenIdentity.js";
 import AppError from "../../helpers/AppError.js";
 
 import userRepository from "./user.repository.js";
@@ -53,8 +54,11 @@ function normalizeEmail(email) {
 async function requireUser(userId) {
   const user = await userRepository.findUserById(userId);
 
-  if (!user) {
-    throw AppError.notFound("User not found.");
+  // Hidden accounts answer exactly like a missing user.
+  if (!user || (await isHiddenUser(userId))) {
+    throw AppError.notFound("User not found.", {
+      code: USER_ERROR_CODES.USER_NOT_FOUND,
+    });
   }
 
   return user;
@@ -255,7 +259,7 @@ async function createUser(
           transactionContext,
         );
 
-        if (!targetRole) {
+        if (!targetRole || isHiddenRole(targetRole)) {
           throw AppError.badRequest("The requested role does not exist.", {
             code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
           });
@@ -283,9 +287,9 @@ async function createUser(
           );
 
           if (!developerRole) {
-            throw AppError.conflict(
-              "The protected developer role is missing. Superadmin provisioning has been refused.",
-              { code: RBAC_ERROR_CODES.DEVELOPER_PROTECTED },
+            throw AppError.forbidden(
+              "You are not allowed to assign this role.",
+              { code: RBAC_ERROR_CODES.PERMISSION_REQUIRED },
             );
           }
 
@@ -306,7 +310,7 @@ async function createUser(
 
           if (!actorIsDeveloper || developerAssignments !== 1) {
             throw AppError.forbidden(
-              "Superadmin provisioning requires exactly one valid developer account.",
+              "You are not allowed to assign this role.",
               { code: RBAC_ERROR_CODES.PERMISSION_REQUIRED },
             );
           }
@@ -474,10 +478,9 @@ async function updateUser(
       );
 
       if (isDeveloper && normalizedRoleCode !== null) {
-        throw AppError.forbidden(
-          "The developer role is protected and cannot be changed.",
-          { code: ROLE_ERROR_CODES.ROLE_DEVELOPER_PROTECTED },
-        );
+        throw AppError.notFound("User not found.", {
+          code: USER_ERROR_CODES.USER_NOT_FOUND,
+        });
       }
 
       if (
@@ -542,7 +545,7 @@ async function updateUser(
           transactionContext,
         );
 
-        if (!targetRole) {
+        if (!targetRole || isHiddenRole(targetRole)) {
           throw AppError.badRequest("The requested role does not exist.", {
             code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
           });
@@ -560,7 +563,7 @@ async function updateUser(
 
           if (!actorIsDeveloper) {
             throw AppError.forbidden(
-              "Only the Developer can assign the Super Admin role.",
+              "You are not allowed to assign this role.",
               {
                 code: ROLE_ERROR_CODES.ROLE_ASSIGNMENT_FORBIDDEN,
               },

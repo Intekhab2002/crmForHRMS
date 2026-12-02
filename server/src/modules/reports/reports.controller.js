@@ -1,9 +1,10 @@
-import { ApiResponse } from "../../helpers/ApiResponse.js";
-import logger from "../../config/logger.js";
+import { pipeline } from "node:stream/promises";
 
-import service from "./reports.service.js";
+import { ApiResponse } from "../../helpers/ApiResponse.js";
+import defaultLogger from "../../config/logger.js";
+
+import defaultService from "./reports.service.js";
 import { enqueueReportGeneration } from "./jobs/reportGeneration.job.js";
-import storage from "./storage/reportStorage.js";
 
 const pageMeta = (query, total) => {
   const totalPages = Math.ceil(total / query.limit);
@@ -17,53 +18,60 @@ const pageMeta = (query, total) => {
   };
 };
 
-async function definitions(req, res, next) {
+/** Wraps an async handler so rejections reach the error middleware. */
+const handle = (fn) => async (req, res, next) => {
   try {
-    return ApiResponse.success(
+    await fn(req, res, next);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * HTTP adapter for reports. Dependencies are injectable for tests.
+ */
+export function createReportsController({
+  service = defaultService,
+  enqueue = enqueueReportGeneration,
+  logger = defaultLogger,
+} = {}) {
+  const definitions = handle(async (req, res) =>
+    ApiResponse.success(
       res,
       await service.listDefinitions(),
       "Report definitions retrieved successfully.",
-    );
-  } catch (error) {
-    next(error);
-  }
-}
+    ),
+  );
 
-async function definition(req, res, next) {
-  try {
-    return ApiResponse.success(
+  const definition = handle(async (req, res) =>
+    ApiResponse.success(
       res,
       await service.getDefinition(req.params.reportCode),
       "Report definition retrieved successfully.",
-    );
-  } catch (error) {
-    next(error);
-  }
-}
+    ),
+  );
 
-async function preview(req, res, next) {
-  try {
+  const preview = handle(async (req, res) => {
     const data = await service.preview(req.params.reportCode, req.body);
+
     logger.info("report_previewed", {
       reportCode: req.params.reportCode,
       userId: req.auth.userId,
       requestId: res.locals.requestId,
     });
-    return ApiResponse.success(res, data, "Report preview generated successfully.");
-  } catch (error) {
-    next(error);
-  }
-}
 
-async function generate(req, res, next) {
-  try {
+    return ApiResponse.success(res, data, "Report preview generated successfully.");
+  });
+
+  const generate = handle(async (req, res) => {
     const run = await service.createGenerationRun(
       req.params.reportCode,
       req.body,
       req.auth.userId,
     );
 
-    enqueueReportGeneration(run.id);
+    // The run is durable in report_runs; this only wakes the worker early.
+    enqueue(run.id);
 
     return ApiResponse.created(
       res,
@@ -75,45 +83,39 @@ async function generate(req, res, next) {
       },
       "Report generation queued successfully.",
     );
-  } catch (error) {
-    next(error);
-  }
-}
+  });
 
-async function runs(req, res, next) {
-  try {
+  const runs = handle(async (req, res) => {
     const result = await service.listRuns(req.validatedQuery);
+
     return ApiResponse.paginated(
       res,
       result.rows,
       pageMeta(req.validatedQuery, result.total),
       "Report runs retrieved successfully.",
     );
-  } catch (error) {
-    next(error);
-  }
-}
+  });
 
-async function run(req, res, next) {
-  try {
-    return ApiResponse.success(
+  const run = handle(async (req, res) =>
+    ApiResponse.success(
       res,
       await service.getRun(req.params.runId),
       "Report run retrieved successfully.",
-    );
-  } catch (error) {
-    next(error);
-  }
-}
+    ),
+  );
 
-async function download(req, res, next) {
-  try {
-    const artifact = await service.getArtifact(
+  const remove = handle(async (req, res) => {
+    const deleted = await service.deleteRun(req.params.runId, req.auth.userId);
+
+    return ApiResponse.success(res, deleted, "Report deleted successfully.");
+  });
+
+  /** Streams the artifact instead of loading the whole file into memory. */
+  const download = handle(async (req, res, next) => {
+    const { artifact, file } = await service.openArtifact(
       req.params.runId,
       req.params.artifactType,
     );
-
-    const data = await storage.read(artifact.storage_key);
 
     logger.info("report_downloaded", {
       reportRunId: req.params.runId,
@@ -123,25 +125,39 @@ async function download(req, res, next) {
       requestId: res.locals.requestId,
     });
 
+    // res.attachment() encodes non-ASCII file names (RFC 6266 filename*).
+    res.attachment(artifact.file_name);
     res.setHeader("Content-Type", artifact.mime_type);
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${artifact.file_name.replaceAll('"', "")}"`,
-    );
-    res.setHeader("Content-Length", data.length);
+    res.setHeader("Content-Length", file.size);
     res.setHeader("X-Report-SHA256", artifact.sha256);
-    res.send(data);
-  } catch (error) {
-    next(error);
-  }
+    // Reports are confidential: never store them in shared caches.
+    res.setHeader("Cache-Control", "private, no-store");
+
+    try {
+      await pipeline(file.createStream(), res);
+    } catch (error) {
+      if (!res.headersSent) return next(error);
+
+      // Client went away or the disk read failed mid-transfer; the response
+      // has already been destroyed by pipeline().
+      logger.warn("report_download_interrupted", {
+        reportRunId: req.params.runId,
+        artifactId: artifact.id,
+        error: error.message,
+      });
+    }
+  });
+
+  return Object.freeze({
+    definitions,
+    definition,
+    preview,
+    generate,
+    runs,
+    run,
+    remove,
+    download,
+  });
 }
 
-export default Object.freeze({
-  definitions,
-  definition,
-  preview,
-  generate,
-  runs,
-  run,
-  download,
-});
+export default createReportsController();

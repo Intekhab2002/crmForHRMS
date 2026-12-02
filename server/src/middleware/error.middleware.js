@@ -115,6 +115,31 @@ function normalizeError(error) {
 
   /**
    * --------------------------------------------------------------------------
+   * Client errors raised by Express/body-parser (http-errors)
+   * --------------------------------------------------------------------------
+   *
+   * Malformed JSON, oversized bodies and unsupported encodings carry a 4xx
+   * `status` and `expose: true`. They are the client's fault and must not be
+   * reported as 500. Parser details are not echoed back.
+   */
+  if (
+    error?.expose === true &&
+    Number.isInteger(error.status) &&
+    error.status >= 400 &&
+    error.status < 500
+  ) {
+    const tooLarge = error.status === 413;
+
+    return new AppError({
+      message: tooLarge ? "Request body is too large." : "Request body is invalid.",
+      statusCode: error.status,
+      code: tooLarge ? "PAYLOAD_TOO_LARGE" : "INVALID_REQUEST_BODY",
+      cause: error,
+    });
+  }
+
+  /**
+   * --------------------------------------------------------------------------
    * Unknown Error
    * --------------------------------------------------------------------------
    */

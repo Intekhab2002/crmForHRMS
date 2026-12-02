@@ -15,7 +15,7 @@ const LIST_COMMENTS = `
         u.first_name,
         u.last_name
     FROM ticket_comments tc
-    INNER JOIN users u
+    INNER JOIN display_users u
         ON u.id = tc.user_id
     WHERE tc.ticket_id = $1::UUID
     ORDER BY tc.created_at ASC, tc.id ASC;

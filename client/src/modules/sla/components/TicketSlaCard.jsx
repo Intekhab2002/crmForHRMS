@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   Alert,
-  Box,
   IconButton,
   LinearProgress,
   Paper,
@@ -11,54 +10,88 @@ import {
 } from "@mui/material";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { useTicketSla } from "../hooks/useTicketSla";
+import { useSlaLiveClock } from "../hooks/useSlaLiveClock";
 import SlaCountdown from "./SlaCountdown";
 import SlaStatusBadge from "./SlaStatusBadge";
 import SlaDetailsDrawer from "./SlaDetailsDrawer";
-import { formatDurationMinutes } from "../utils/slaFormatters";
+import { describeSlaDue } from "../utils/slaDue";
+import { formatClock, formatDurationMinutes } from "../utils/slaFormatters";
 
-export default function TicketSlaCard({ ticketId }) {
-  const { sla, loading, error } = useTicketSla(ticketId);
+const CLOCK_STATUSES = new Set(["RUNNING", "BREACHED", "PAUSED"]);
+
+function MessageCard({ title, children }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Stack spacing={0.75}>
+        {title ? (
+          <Typography variant="subtitle1" fontWeight={700}>
+            {title}
+          </Typography>
+        ) : null}
+        <Typography variant="body2" color="text.secondary">
+          {children}
+        </Typography>
+      </Stack>
+    </Paper>
+  );
+}
+
+function InlineMetric({ label, value, color, title }) {
+  return (
+    <Typography variant="body2" color={color} title={title}>
+      <strong>{label}:</strong>{" "}
+      <span style={{ fontVariantNumeric: "tabular-nums" }}>{value}</span>
+    </Typography>
+  );
+}
+
+/**
+ * SLA summary for a ticket.
+ *
+ * @param {string} ticketId
+ * @param {unknown} [refreshKey] Changes when the ticket is edited (e.g. its
+ *   updatedAt), so severity/status changes are reflected immediately.
+ */
+export default function TicketSlaCard({ ticketId, refreshKey = null }) {
+  const { sla, receivedAt, loading, error } = useTicketSla(ticketId, {
+    refreshKey,
+  });
+  const live = useSlaLiveClock(sla, receivedAt);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
-  if (loading && !sla) {
-    return (
-      <Paper variant="outlined" sx={{ p: 2 }}>
-        <Typography variant="body2" color="text.secondary">
-          Loading SLA…
-        </Typography>
-      </Paper>
+  if (!sla) {
+    if (error) {
+      return (
+        <Alert severity="warning">
+          SLA information is currently unavailable.
+        </Alert>
+      );
+    }
+
+    return loading ? (
+      <MessageCard>Loading SLA…</MessageCard>
+    ) : (
+      <MessageCard title="SLA">
+        This ticket is not currently tracked by an SLA policy.
+      </MessageCard>
     );
   }
 
-  if (error) {
+  if (sla.status === "NOT_TRACKED") {
     return (
-      <Alert severity="warning">
-        SLA information is currently unavailable.
-      </Alert>
+      <MessageCard title="SLA">
+        This ticket is not currently tracked by an SLA policy
+        {live.elapsedSeconds > 0
+          ? ` (business time already counted: ${formatClock(live.elapsedSeconds)}).`
+          : "."}
+      </MessageCard>
     );
   }
 
-  if (!sla || sla.status === "NOT_TRACKED") {
-    return (
-      <Paper variant="outlined" sx={{ p: 2 }}>
-        <Stack spacing={0.75}>
-          <Typography variant="subtitle1" fontWeight={700}>
-            SLA
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            This ticket is not currently tracked by an SLA policy.
-          </Typography>
-        </Stack>
-      </Paper>
-    );
-  }
-
-  const target = Number(sla.target_resolution_minutes);
-  const remaining = Number(sla.remaining_business_minutes);
-  const elapsed = Number(sla.elapsed_business_minutes);
+  const due = describeSlaDue(live);
   const progress =
-    Number.isFinite(target) && target > 0 && Number.isFinite(elapsed)
-      ? Math.min(100, Math.max(0, (elapsed / target) * 100))
+    live.targetSeconds > 0
+      ? Math.min(100, Math.max(0, (live.elapsedSeconds / live.targetSeconds) * 100))
       : 0;
 
   return (
@@ -71,9 +104,7 @@ export default function TicketSlaCard({ ticketId }) {
             alignItems={{ xs: "flex-start", sm: "center" }}
             justifyContent="space-between"
           >
-            {["RUNNING", "BREACHED"].includes(sla.status) ? (
-              <SlaCountdown sla={sla} />
-            ) : null}
+            {CLOCK_STATUSES.has(live.status) ? <SlaCountdown live={live} /> : null}
 
             <Stack
               direction="row"
@@ -82,19 +113,38 @@ export default function TicketSlaCard({ ticketId }) {
               alignItems="center"
               useFlexGap
             >
-              <Typography variant="body2">
-                <strong>Target:</strong> {formatDurationMinutes(target)}
-              </Typography>
-              <Typography variant="body2">
-                <strong>Remaining:</strong> {formatDurationMinutes(remaining)}
-              </Typography>
-              <Typography variant="body2">
-                <strong>Elapsed:</strong> {formatDurationMinutes(elapsed)}
-              </Typography>
+              <InlineMetric
+                label="Target"
+                value={formatDurationMinutes(sla.target_resolution_minutes)}
+              />
+              <InlineMetric
+                label="Total elapsed"
+                value={formatClock(live.elapsedSeconds)}
+                title="Business time counted across all segments of this run"
+              />
+              <InlineMetric
+                label="Current segment"
+                value={
+                  live.currentSegmentSeconds == null
+                    ? "—"
+                    : formatClock(live.currentSegmentSeconds)
+                }
+                title={
+                  sla.current_segment_duration_value_key
+                    ? `Elapsed since ${sla.current_segment_duration_value_key} applied`
+                    : "No active segment"
+                }
+              />
+              {/* <InlineMetric
+                label={due.label}
+                value={due.value}
+                color={due.overdue ? "error" : undefined}
+                title="Total elapsed − target"
+              /> */}
             </Stack>
 
             <Stack direction="row" spacing={0.5} alignItems="center">
-              <SlaStatusBadge status={sla.status} />
+              <SlaStatusBadge status={live.status} />
               <Tooltip title="View SLA details" arrow>
                 <IconButton
                   size="small"
@@ -110,19 +160,9 @@ export default function TicketSlaCard({ ticketId }) {
           <LinearProgress
             variant="determinate"
             value={progress}
-            color={sla.status === "BREACHED" ? "error" : "primary"}
+            color={live.status === "BREACHED" ? "error" : "primary"}
             aria-label={`SLA progress ${Math.round(progress)} percent`}
           />
-          {/* <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1, flexWrap: "wrap" }}>
-            <Typography variant="caption" color="text.secondary">
-              {sla.policy_name ?? "Configured SLA policy"}
-            </Typography>
-            {sla.run_number != null ? (
-              <Typography variant="caption" color="text.secondary">
-                Run #{sla.run_number}
-              </Typography>
-            ) : null}
-          </Box> */}
         </Stack>
       </Paper>
 
@@ -131,6 +171,8 @@ export default function TicketSlaCard({ ticketId }) {
         onClose={() => setDetailsOpen(false)}
         ticketId={ticketId}
         sla={sla}
+        live={live}
+        refreshKey={receivedAt}
       />
     </>
   );

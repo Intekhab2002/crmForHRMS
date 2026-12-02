@@ -54,7 +54,7 @@ const FIND_BY_TICKET = `
             tle.metadata,
             tle.created_at
         FROM ticket_lifecycle_events tle
-        INNER JOIN users u
+        INNER JOIN display_users u
             ON u.id = tle.actor_user_id
         WHERE tle.ticket_id = $1::UUID
     ),
@@ -79,7 +79,7 @@ const FIND_BY_TICKET = `
                 u.username,
                 u.email
             )::TEXT AS display_value
-        FROM users u
+        FROM display_users u
 
         UNION ALL
 
@@ -166,7 +166,7 @@ const FIND_BY_TICKET = `
                 u.username,
                 u.email
             )::TEXT AS display_value
-        FROM users u
+        FROM display_users u
 
         UNION ALL
 

@@ -166,6 +166,31 @@ const RESET_LOGIN_SECURITY_STATE = `
  *
  * @type {string}
  */
+/**
+ * Record a successful login in one statement: clear the failed-attempt
+ * security state and store the last-login metadata.
+ *
+ * @type {string}
+ */
+const RECORD_SUCCESSFUL_LOGIN = `
+    UPDATE users
+    SET
+        failed_login_attempts = 0,
+        locked_until = NULL,
+        status = CASE
+            WHEN status = 'locked' THEN 'active'
+            ELSE status
+        END,
+        last_login_at = CURRENT_TIMESTAMP,
+        last_login_ip = $2,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = $1
+    RETURNING
+        id,
+        status,
+        last_login_at;
+`;
+
 const UPDATE_LAST_LOGIN = `
     UPDATE users
     SET
@@ -490,6 +515,24 @@ async function resetLoginSecurityState(
  *
  * @returns {Promise<object|null>}
  */
+async function recordSuccessfulLogin(
+    userId,
+    ipAddress,
+    transactionContext,
+) {
+    const executor = getExecutor(transactionContext);
+
+    const result = await executor.query(
+        RECORD_SUCCESSFUL_LOGIN,
+        [
+            userId,
+            ipAddress,
+        ],
+    );
+
+    return firstRow(result);
+}
+
 async function updateLastLogin(
     userId,
     ipAddress,
@@ -749,6 +792,7 @@ const authRepository = Object.freeze({
     incrementFailedLoginAttempts,
     resetLoginSecurityState,
     updateLastLogin,
+    recordSuccessfulLogin,
 
     revokeActiveSessions,
     createSession,

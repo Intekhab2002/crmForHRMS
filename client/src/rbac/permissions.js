@@ -36,6 +36,7 @@ export const PERMISSIONS = Object.freeze({
     REPORTS_READ: "reports:read",
     REPORTS_GENERATE: "reports:generate",
     REPORTS_DOWNLOAD: "reports:download",
+    REPORTS_DELETE: "reports:delete",
 });
 
 

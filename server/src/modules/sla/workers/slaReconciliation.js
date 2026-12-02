@@ -28,36 +28,33 @@ async function main() {
   let batches = 0;
   try {
     while (maxBatches === 0 || batches < maxBatches) {
+      // Only existing runtimes are reconciled. Tickets without a runtime are
+      // handled by the backfill review scan, never activated here.
       const result = await database.query(
-        `SELECT t.id AS ticket_id
-           FROM tickets t
-           LEFT JOIN ticket_sla ts ON ts.ticket_id = t.id
-          WHERE ($1::uuid IS NULL OR t.id > $1::uuid)
+        `SELECT ts.ticket_id
+           FROM ticket_sla ts
+          WHERE ($1::uuid IS NULL OR ts.ticket_id > $1::uuid)
             AND (
-              ts.ticket_id IS NULL
-              OR (ts.status IN ('RUNNING', 'BREACHED')
-                  AND (ts.last_calculated_at IS NULL
-                       OR ts.last_calculated_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes'))
+              (ts.status IN ('RUNNING', 'BREACHED')
+                AND (ts.last_calculated_at IS NULL
+                     OR ts.last_calculated_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes'))
               OR (ts.status = 'COMPLETED' AND ts.completed_at IS NULL)
               OR (ts.status = 'STOPPED' AND ts.stopped_at IS NULL)
             )
-          ORDER BY t.id
+          ORDER BY ts.ticket_id
           LIMIT $2`,
         [cursor, batchSize],
       );
       if (result.rowCount === 0) break;
 
-      for (const row of result.rows) {
-        if (row.ticket_id) {
-          await workRepository.enqueueWork({
-            workType: "RECONCILE_TICKET",
-            ticketId: row.ticket_id,
-            priority: 20,
-            payload: { reconciliationRunId: runId },
-          });
-          queued += 1;
-        }
-      }
+      queued += await workRepository.enqueueWorkBatch({
+        workType: "RECONCILE_TICKET",
+        payload: { reconciliationRunId: runId },
+        items: result.rows.map((row) => ({
+          ticketId: row.ticket_id,
+          priority: 20,
+        })),
+      });
       cursor = result.rows[result.rows.length - 1].ticket_id;
       scanned += result.rowCount;
       batches += 1;

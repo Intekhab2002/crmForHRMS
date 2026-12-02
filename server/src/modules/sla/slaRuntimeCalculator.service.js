@@ -7,71 +7,97 @@ import {
 
 import { SLA_STATUS } from "./sla.constants.js";
 
+import {
+  calendarFromPolicy,
+  policyFromSnapshot,
+  readHolidaySnapshot,
+  runtimeElapsedSeconds,
+  segmentConsumedSeconds,
+} from "./slaSnapshot.js";
+
+const ACTIVE_STATUSES = Object.freeze([SLA_STATUS.RUNNING, SLA_STATUS.BREACHED]);
+const TERMINAL_STATUSES = Object.freeze([
+  SLA_STATUS.STOPPED,
+  SLA_STATUS.COMPLETED,
+]);
+
 /**
- * Converts the policy snapshot into the calendar structure
- * expected by the business calendar/time services.
+ * Due-time metrics derived from total elapsed and target business seconds.
+ *
+ * dueBusinessSeconds = elapsed - target (signed): negative while time
+ * remains, positive once overdue. Null when the runtime has no target.
  */
-function calendarFromPolicy(policy) {
+export function dueMetrics(elapsedSeconds, targetMinutes) {
+  const targetSeconds = Math.max(0, Number(targetMinutes ?? 0)) * 60;
+
+  if (!(targetSeconds > 0)) {
+    return {
+      targetBusinessSeconds: null,
+      dueBusinessSeconds: null,
+      overdueBusinessSeconds: null,
+      remainingBusinessSeconds: null,
+    };
+  }
+
+  const due = elapsedSeconds - targetSeconds;
+
   return {
-    timezone: policy.calendar_timezone,
-    business_hours_per_day: Number(policy.business_hours_per_day),
-    workday_start_time: policy.workday_start_time,
-    workday_end_time: policy.workday_end_time,
-    include_saturday: policy.include_saturday,
-    include_sunday: policy.include_sunday,
+    targetBusinessSeconds: targetSeconds,
+    dueBusinessSeconds: due,
+    overdueBusinessSeconds: Math.max(0, due),
+    remainingBusinessSeconds: Math.max(0, -due),
   };
 }
 
-/**
- * Extracts the calendar configuration saved when the SLA
- * runtime was activated.
- */
-function policyFromSnapshot(runtime) {
-  const policy = runtime?.policy_snapshot?.policy;
+const NO_SEGMENT = Object.freeze({
+  currentSegmentElapsedBusinessSeconds: null,
+  currentSegmentStartedAt: null,
+  currentSegmentDurationValueKey: null,
+  currentSegmentTargetMinutes: null,
+});
 
-  if (!policy) {
-    return null;
-  }
+function staticResult(status, elapsedSeconds, targetMinutes, clockState, calculatedAt) {
+  const due = dueMetrics(elapsedSeconds, targetMinutes);
 
   return {
-    calendar_timezone: policy.timezone,
-    workday_start_time: policy.workdayStartTime,
-    workday_end_time: policy.workdayEndTime,
-    business_hours_per_day: policy.businessHoursPerDay,
-    include_saturday: policy.includeSaturday,
-    include_sunday: policy.includeSunday,
+    status,
+    elapsedBusinessMinutes: Math.floor(elapsedSeconds / 60),
+    remainingBusinessMinutes:
+      due.remainingBusinessSeconds == null
+        ? null
+        : Math.floor(due.remainingBusinessSeconds / 60),
+    elapsedBusinessSeconds: elapsedSeconds,
+    breachedElapsedBusinessSeconds: due.overdueBusinessSeconds ?? 0,
+    ...due,
+    ...NO_SEGMENT,
+    clockState,
+    nextTransitionAt: null,
+    calculatedAt,
   };
-}
-
-/**
- * Converts the holiday snapshot into the format expected
- * by the business calendar service.
- */
-function holidaySnapshot(runtime) {
-  const holidays = runtime?.policy_snapshot?.policy?.holidays;
-
-  if (!Array.isArray(holidays)) {
-    return [];
-  }
-
-  return holidays.map((holiday) => ({
-    holiday_date: holiday,
-  }));
 }
 
 /**
  * Calculates the authoritative live SLA runtime.
  *
- * Persisted segment consumption is retained in minutes.
- * The currently open segment is calculated in seconds.
+ * Closed segments contribute their persisted consumption. The open segment of
+ * an active runtime adds live business seconds up to `now`. Paused runtimes
+ * never add live time.
  *
- * Existing minute-based response fields are preserved.
+ * @param {object|null} runtime
+ * @param {Array} segments Segments of the runtime's current run.
+ * @param {Date} now
+ * @param {object|null} activeBreachEpisode Kept for signature compatibility.
+ *   Overdue time is always total elapsed − current target, so it stays
+ *   correct across severity/target changes regardless of breach episodes.
+ * @param {Array|null} fallbackHolidays Live calendar holidays, used only when
+ *   the runtime predates holiday snapshots (same rule as the SLA engine).
  */
 export function calculateLiveRuntime(
   runtime,
   segments = [],
   now = new Date(),
   activeBreachEpisode = null,
+  fallbackHolidays = null,
 ) {
   const calculatedAt = now instanceof Date ? now : new Date(now);
 
@@ -81,75 +107,33 @@ export function calculateLiveRuntime(
 
   const calculatedAtIso = calculatedAt.toISOString();
 
-  // No SLA runtime exists.
   if (!runtime) {
-    return {
-      status: SLA_STATUS.NOT_TRACKED,
-      elapsedBusinessMinutes: 0,
-      remainingBusinessMinutes: null,
-      elapsedBusinessSeconds: 0,
-      remainingBusinessSeconds: null,
-      breachedElapsedBusinessSeconds: 0,
-      clockState: "INACTIVE",
-      nextTransitionAt: null,
-      calculatedAt: calculatedAtIso,
-    };
+    return staticResult(SLA_STATUS.NOT_TRACKED, 0, null, "INACTIVE", calculatedAtIso);
   }
 
-  // SLA is not being tracked.
-
+  // A NOT_TRACKED runtime has no target, so no due-time metrics.
   if (runtime.status === SLA_STATUS.NOT_TRACKED) {
-    const elapsedSeconds = Math.max(
-      0,
-      Number(
-        runtime.elapsed_business_seconds ??
-          Number(runtime.elapsed_business_minutes ?? 0) * 60,
-      ),
+    return staticResult(
+      SLA_STATUS.NOT_TRACKED,
+      runtimeElapsedSeconds(runtime),
+      null,
+      "INACTIVE",
+      calculatedAtIso,
     );
-
-    return {
-      status: SLA_STATUS.NOT_TRACKED,
-      elapsedBusinessMinutes: Math.floor(elapsedSeconds / 60),
-      remainingBusinessMinutes: null,
-      elapsedBusinessSeconds: elapsedSeconds,
-      remainingBusinessSeconds: null,
-      breachedElapsedBusinessSeconds: 0,
-      clockState: "INACTIVE",
-      nextTransitionAt: null,
-      calculatedAt: calculatedAtIso,
-    };
   }
 
-  // Terminal SLA states must not continue advancing.
-
-  if ([SLA_STATUS.STOPPED, SLA_STATUS.COMPLETED].includes(runtime.status)) {
-    const elapsedSeconds = Math.max(
-      0,
-      Number(
-        runtime.elapsed_business_seconds ??
-          Number(runtime.elapsed_business_minutes ?? 0) * 60,
-      ),
+  // Terminal SLA states must not continue advancing. They use the persisted
+  // runtime.elapsed_business_seconds value.
+  if (TERMINAL_STATUSES.includes(runtime.status)) {
+    return staticResult(
+      runtime.status,
+      runtimeElapsedSeconds(runtime),
+      runtime.target_resolution_minutes,
+      "TERMINAL",
+      calculatedAtIso,
     );
-
-    const remainingMinutes = Math.max(
-      0,
-      Number(runtime.remaining_business_minutes ?? 0),
-    );
-
-    return {
-      status: runtime.status,
-      elapsedBusinessMinutes: Math.floor(elapsedSeconds / 60),
-      remainingBusinessMinutes: remainingMinutes,
-      elapsedBusinessSeconds: elapsedSeconds,
-      remainingBusinessSeconds: remainingMinutes * 60,
-      breachedElapsedBusinessSeconds: 0,
-      clockState: "TERMINAL",
-      nextTransitionAt: null,
-      calculatedAt: calculatedAtIso,
-    };
   }
 
-  // Resolve the original policy and calendar snapshot.
   const policy = policyFromSnapshot(runtime);
 
   if (!policy) {
@@ -159,12 +143,10 @@ export function calculateLiveRuntime(
   }
 
   const calendar = calendarFromPolicy(policy);
-  const holidays = holidaySnapshot(runtime);
+  const holidays = readHolidaySnapshot(runtime) ?? fallbackHolidays ?? [];
 
-  // Identify currently open segments.
   const openSegments = segments.filter((segment) => !segment.ended_at);
 
-  // A runtime must never have multiple open segments.
   if (openSegments.length > 1) {
     throw new Error(
       `Invalid SLA runtime ${runtime.id}: multiple open segments exist.`,
@@ -172,118 +154,77 @@ export function calculateLiveRuntime(
   }
 
   const activeSegment = openSegments[0] ?? null;
+  const isActiveStatus = ACTIVE_STATUSES.includes(runtime.status);
 
-  const isActiveStatus = [SLA_STATUS.RUNNING, SLA_STATUS.BREACHED].includes(
-    runtime.status,
-  );
-
-  /**
-   * Calculate elapsed business seconds.
-   *
-   * Closed segment:
-   *   Use persisted consumption only.
-   *
-   * Open segment:
-   *   Use persisted baseline + live business seconds.
-   *
-   * Paused runtime:
-   *   Never add live time.
-   */
   let elapsedBusinessSeconds = 0;
+  let currentSegmentElapsedBusinessSeconds = null;
 
   for (const segment of segments) {
-    const persistedSeconds = Math.max(
-      0,
-      Number(
-        segment.consumed_business_seconds ??
-          Number(segment.consumed_minutes ?? 0) * 60,
-      ),
-    );
-
-    elapsedBusinessSeconds += persistedSeconds;
+    let segmentSeconds = segmentConsumedSeconds(segment);
 
     if (!segment.ended_at && isActiveStatus) {
-      elapsedBusinessSeconds += calculateBusinessSeconds({
+      segmentSeconds += calculateBusinessSeconds({
         startAt: segment.started_at,
         endAt: calculatedAt,
         calendar,
         holidays,
       });
     }
+
+    elapsedBusinessSeconds += segmentSeconds;
+
+    if (segment === activeSegment) {
+      currentSegmentElapsedBusinessSeconds = Math.floor(segmentSeconds);
+    }
   }
 
   elapsedBusinessSeconds = Math.max(0, Math.floor(elapsedBusinessSeconds));
 
-  const elapsedBusinessMinutes = Math.floor(elapsedBusinessSeconds / 60);
+  const due = dueMetrics(elapsedBusinessSeconds, runtime.target_resolution_minutes);
 
-  const targetMinutes = Math.max(
-    0,
-    Number(runtime.target_resolution_minutes ?? 0),
-  );
+  const liveStatus = isActiveStatus
+    ? due.dueBusinessSeconds != null && due.dueBusinessSeconds >= 0
+      ? SLA_STATUS.BREACHED
+      : SLA_STATUS.RUNNING
+    : runtime.status;
 
-  const targetSeconds = targetMinutes * 60;
+  const clockAdvancesNow = isActiveStatus && Boolean(activeSegment);
 
-  const remainingBusinessSeconds =
-    targetSeconds > 0
-      ? Math.max(0, targetSeconds - elapsedBusinessSeconds, 0)
-      : null;
-
-  const remainingBusinessMinutes =
-    targetSeconds > 0 ? Math.floor(remainingBusinessSeconds / 60) : null;
-
-  // Determine the live SLA status.
-  let liveStatus = runtime.status;
-
-  if (isActiveStatus) {
-    liveStatus =
-      targetSeconds > 0 && elapsedBusinessSeconds >= targetSeconds
-        ? SLA_STATUS.BREACHED
-        : SLA_STATUS.RUNNING;
-  }
-
-  // Calculate time elapsed beyond the breach baseline.
-  const breachBaselineSeconds = Number(
-    activeBreachEpisode?.elapsed_business_seconds_at_breach ??
-      Number(runtime.breached_elapsed_business_minutes ?? 0) * 60,
-  );
-
-  const breachedElapsedBusinessSeconds =
-    liveStatus === SLA_STATUS.BREACHED
-      ? Math.max(0, elapsedBusinessSeconds - breachBaselineSeconds)
-      : 0;
-
-  // Determine whether the business clock should advance.
   let clockState = "INACTIVE";
 
   if (liveStatus === SLA_STATUS.PAUSED) {
     clockState = "PAUSED";
-  } else if ([SLA_STATUS.COMPLETED, SLA_STATUS.STOPPED].includes(liveStatus)) {
-    clockState = "TERMINAL";
-  } else if (isActiveStatus && activeSegment) {
+  } else if (clockAdvancesNow) {
     clockState = isBusinessInstant(calculatedAt, calendar, holidays)
       ? "ADVANCING"
       : "WAITING_FOR_BUSINESS_HOURS";
   }
 
-  // Identify the next point at which the clock can change state.
-  const nextTransitionAt =
-    isActiveStatus && activeSegment
-      ? nextBusinessTransition(calculatedAt, calendar, holidays).toISOString()
-      : null;
+  const nextTransitionAt = clockAdvancesNow
+    ? nextBusinessTransition(calculatedAt, calendar, holidays).toISOString()
+    : null;
 
   return {
     status: liveStatus,
-
-    // Existing API fields.
-    elapsedBusinessMinutes,
-    remainingBusinessMinutes,
-
-    // New second-precision fields.
+    elapsedBusinessMinutes: Math.floor(elapsedBusinessSeconds / 60),
+    remainingBusinessMinutes:
+      due.remainingBusinessSeconds == null
+        ? null
+        : Math.floor(due.remainingBusinessSeconds / 60),
     elapsedBusinessSeconds,
-    remainingBusinessSeconds,
-    breachedElapsedBusinessSeconds,
+    ...due,
+    // Retained for API compatibility: equals the overdue time.
+    breachedElapsedBusinessSeconds:
+      liveStatus === SLA_STATUS.BREACHED ? (due.overdueBusinessSeconds ?? 0) : 0,
 
-    // Clock synchronization metadata.
+    currentSegmentElapsedBusinessSeconds,
+    currentSegmentStartedAt: activeSegment?.started_at ?? null,
+    currentSegmentDurationValueKey: activeSegment?.duration_value_key ?? null,
+    currentSegmentTargetMinutes:
+      activeSegment?.target_minutes == null
+        ? null
+        : Number(activeSegment.target_minutes),
+
     clockState,
     nextTransitionAt,
     calculatedAt: calculatedAtIso,
@@ -292,4 +233,5 @@ export function calculateLiveRuntime(
 
 export default Object.freeze({
   calculateLiveRuntime,
+  dueMetrics,
 });

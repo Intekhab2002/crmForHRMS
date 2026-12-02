@@ -29,7 +29,11 @@ export const REPORT_PERMISSIONS = Object.freeze({
   READ: "reports:read",
   GENERATE: "reports:generate",
   DOWNLOAD: "reports:download",
+  DELETE: "reports:delete",
 });
+
+/** Runs the worker may still be using; they cannot be deleted. */
+export const ACTIVE_REPORT_STATUSES = Object.freeze(["QUEUED", "PROCESSING"]);
 
 export const EXCEPTION_CODE = Object.freeze({
   NOT_TRACKED: "NOT_TRACKED",
@@ -44,6 +48,44 @@ export const EXCEPTION_CODE = Object.freeze({
   INVALID_BREACH_EPISODE: "INVALID_BREACH_EPISODE",
 });
 
+/** Rendered artifacts: API type, stored type, extension and MIME type. */
+export const ARTIFACT_FORMATS = Object.freeze([
+  Object.freeze({
+    type: ARTIFACT_TYPE.PDF,
+    extension: "pdf",
+    mimeType: "application/pdf",
+  }),
+  Object.freeze({
+    type: ARTIFACT_TYPE.XLSX,
+    extension: "xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  }),
+]);
+
+/** Statuses an SLA run can have in a report (used to validate filters). */
+export const REPORT_RUN_STATUSES = Object.freeze([
+  "NOT_TRACKED",
+  "RUNNING",
+  "PAUSED",
+  "BREACHED",
+  "COMPLETED",
+  "STOPPED",
+]);
+
+export const REPORT_ERROR_CODES = Object.freeze({
+  DEFINITION_NOT_REGISTERED: "REPORT_DEFINITION_NOT_REGISTERED",
+  ROW_LIMIT_EXCEEDED: "REPORT_ROW_LIMIT_EXCEEDED",
+  PERIOD_TOO_LONG: "REPORT_PERIOD_TOO_LONG",
+  RECONCILIATION_FAILED: "REPORT_RECONCILIATION_FAILED",
+  GENERATION_NOT_ALLOWED: "REPORT_GENERATION_NOT_ALLOWED",
+  GENERATION_FAILED: "REPORT_GENERATION_FAILED",
+  RUN_SUPERSEDED: "REPORT_RUN_SUPERSEDED",
+  WORKER_INTERRUPTED: "REPORT_WORKER_INTERRUPTED",
+  ARTIFACT_MISSING: "REPORT_ARTIFACT_MISSING",
+  ARTIFACT_CORRUPTED: "REPORT_ARTIFACT_CORRUPTED",
+  RUN_IN_PROGRESS: "REPORT_RUN_IN_PROGRESS",
+});
+
 export default Object.freeze({
   REPORT_CODE,
   REPORT_VERSION,
@@ -53,4 +95,7 @@ export default Object.freeze({
   REPORT_PERIOD,
   REPORT_PERMISSIONS,
   EXCEPTION_CODE,
+  ARTIFACT_FORMATS,
+  REPORT_RUN_STATUSES,
+  REPORT_ERROR_CODES,
 });

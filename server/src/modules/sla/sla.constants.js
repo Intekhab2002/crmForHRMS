@@ -15,7 +15,6 @@ export const SLA_DEFAULTS = Object.freeze({
   WORKDAY_END: "17:00",
   INCLUDE_SATURDAY: false,
   INCLUDE_SUNDAY: false,
-  MAINTENANCE_INTERVAL_MS: 60_000,
 });
 
 export const SLA_FIELD_REGISTRY = Object.freeze({

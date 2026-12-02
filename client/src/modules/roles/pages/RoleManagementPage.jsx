@@ -1,6 +1,13 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 
-import { Button, Card, CardContent, Stack, TextField } from "@mui/material";
+import {
+  Button,
+  Card,
+  CardContent,
+  LinearProgress,
+  Stack,
+  TextField,
+} from "@mui/material";
 import { useNotification } from "../../../components/feedback";
 import ConfirmationDialog from "../../../components/feedback/ConfirmationDialog";
 
@@ -22,18 +29,28 @@ import {
 } from "../roles.config";
 
 import RoleTable from "../components/RoleTable";
-import RoleFormDialog from "../components/RoleFormDialog";
-import RolePermissionMatrix from "../components/RolePermissionMatrix";
-import RoleAssignedUsers from "../components/RoleAssignedUsers";
+// Secondary views load on demand so the initial page bundle stays small.
+const RoleFormDialog = lazy(() => import("../components/RoleFormDialog"));
+const RolePermissionMatrix = lazy(
+  () => import("../components/RolePermissionMatrix"),
+);
+const RoleAssignedUsers = lazy(() => import("../components/RoleAssignedUsers"));
+import PageHeader from "../../../components/page/PageHeader";
+import {
+  EMPTY_PAGINATION,
+  getListRows,
+  getPaginationMeta,
+} from "../../../utils/pagination";
 
 const DEFAULT_PAGE_SIZE = 20;
 
-const EMPTY_PAGINATION = Object.freeze({
-  page: 1,
-  limit: DEFAULT_PAGE_SIZE,
-  total: 0,
-  totalPages: 0,
-});
+// Card that fills the remaining page height so the grid can grow with it.
+const FILL_SX = {
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+};
 
 function getErrorMessage(error) {
   return (
@@ -101,15 +118,18 @@ export default function RoleManagementPage() {
 
   const roles = canRead && hasCurrentParams ? rolesRequest.roles : [];
 
-  const pagination = hasCurrentParams
-    ? rolesRequest.pagination
-    : EMPTY_PAGINATION;
+  // Keep the last known total while the next page loads; resetting it to 0
+  // would make the grid treat the requested page as out of range.
+  const pagination = rolesRequest.pagination;
 
   const loading = canRead && rolesRequest.requestKey !== requestKey;
 
   const [formOpen, setFormOpen] = useState(false);
 
   const [editingRole, setEditingRole] = useState(null);
+
+  // Mount the lazy form dialog after its first open, then keep it mounted.
+  const [formRequested, setFormRequested] = useState(false);
 
   const [matrixRole, setMatrixRole] = useState(null);
 
@@ -137,23 +157,24 @@ export default function RoleManagementPage() {
 
         if (!active) return;
 
-        const data = Array.isArray(response?.data) ? response.data : [];
-
         setRolesRequest({
           requestKey,
           paramsKey,
-          roles: data.filter((role) => !isDeveloperRole(role)),
-          pagination: response?.pagination ?? EMPTY_PAGINATION,
+          // The server already excludes the Developer role (rows and total).
+          roles: getListRows(response).filter((role) => !isDeveloperRole(role)),
+          pagination: getPaginationMeta(response, {
+            limit: paginationModel.pageSize,
+          }),
         });
       } catch (requestError) {
         if (!active) return;
 
-        setRolesRequest({
+        setRolesRequest((current) => ({
           requestKey,
           paramsKey,
           roles: [],
-          pagination: EMPTY_PAGINATION,
-        });
+          pagination: current.pagination ?? EMPTY_PAGINATION,
+        }));
 
         notifyError(getErrorMessage(requestError));
       }
@@ -199,6 +220,7 @@ export default function RoleManagementPage() {
     }
 
     setEditingRole(null);
+    setFormRequested(true);
     setFormOpen(true);
   };
 
@@ -212,6 +234,7 @@ export default function RoleManagementPage() {
     }
 
     setEditingRole(role);
+    setFormRequested(true);
     setFormOpen(true);
   };
   const handleSave = async (payload) => {
@@ -346,65 +369,68 @@ export default function RoleManagementPage() {
 
   const hasSearch = Boolean(search);
 
+  const showList = !matrixRole && !usersRole;
+
   return (
-    <Stack spacing={3}>
-      <Stack
-        direction={{
-          xs: "column",
-          sm: "row",
-        }}
-        justifyContent="space-between"
-        alignItems={{
-          sm: "center",
-        }}
-        spacing={2}
-      >
-        {/* <Stack spacing={0.5}>
-          <Typography variant="h4" fontWeight={800}>
-            {pageTitle}
-          </Typography>
-
-          <Typography color="text.secondary">
-            Manage roles, permissions and assigned users.
-          </Typography>
-        </Stack> */}
-
-        {!matrixRole && !usersRole && canCreate ? (
-          <Button
-            variant="contained"
-            startIcon={<AddOutlinedIcon />}
-            onClick={handleCreate}
-          >
-            Create role
-          </Button>
-        ) : null}
-      </Stack>
+    <Stack spacing={3} sx={{ flex: 1, minHeight: 0 }}>
+      <PageHeader
+        title="Role Management"
+        description="Manage roles, permissions and assigned users."
+        actions={
+          showList && canCreate ? (
+            <Button
+              variant="contained"
+              startIcon={<AddOutlinedIcon />}
+              onClick={handleCreate}
+              sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+            >
+              Create role
+            </Button>
+          ) : null
+        }
+      />
 
       {matrixRole ? (
-        <RolePermissionMatrix
-          role={matrixRole}
-          open
-          onClose={() => setMatrixRole(null)}
-          canEdit={
-            canUpdate && canManageRole(matrixRole, currentUserIsDeveloper)
-          }
-        />
+        <Suspense
+          fallback={<LinearProgress aria-label="Loading permissions" />}
+        >
+          <RolePermissionMatrix
+            role={matrixRole}
+            open
+            onClose={() => setMatrixRole(null)}
+            canEdit={
+              canUpdate && canManageRole(matrixRole, currentUserIsDeveloper)
+            }
+          />
+        </Suspense>
       ) : usersRole ? (
-        <RoleAssignedUsers
-          role={usersRole}
-          open
-          onClose={() => setUsersRole(null)}
-        />
+        <Suspense
+          fallback={<LinearProgress aria-label="Loading assigned users" />}
+        >
+          <RoleAssignedUsers
+            role={usersRole}
+            open
+            onClose={() => setUsersRole(null)}
+          />
+        </Suspense>
       ) : (
-        <Card>
-          <CardContent>
-            <Stack spacing={2}>
+        <Card sx={FILL_SX}>
+          <CardContent sx={FILL_SX}>
+            <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
               <Stack
+                component="form"
+                role="search"
+                aria-label="Filter roles"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleSearch();
+                }}
                 direction={{
                   xs: "column",
                   md: "row",
                 }}
                 spacing={1.5}
+                alignItems={{ md: "center" }}
               >
                 <TextField
                   fullWidth
@@ -413,14 +439,9 @@ export default function RoleManagementPage() {
                   placeholder="Role name or code"
                   value={searchInput}
                   onChange={(event) => setSearchInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      handleSearch();
-                    }
-                  }}
                 />
 
-                <Button variant="outlined" onClick={handleSearch}>
+                <Button type="submit" variant="outlined" sx={{ flexShrink: 0 }}>
                   Search
                 </Button>
 
@@ -429,6 +450,7 @@ export default function RoleManagementPage() {
                   startIcon={<RestartAltOutlinedIcon />}
                   disabled={!hasSearch && !searchInput}
                   onClick={handleReset}
+                  sx={{ flexShrink: 0 }}
                 >
                   Reset
                 </Button>
@@ -454,20 +476,25 @@ export default function RoleManagementPage() {
         </Card>
       )}
 
-      <RoleFormDialog
-        open={formOpen}
-        onClose={() => {
-          setFormOpen(false);
-          setEditingRole(null);
-        }}
-        onSubmit={handleSave}
-        role={editingRole}
-        canEdit={
-          editingRole
-            ? canUpdate && canManageRole(editingRole, currentUserIsDeveloper)
-            : canCreate
-        }
-      />
+      {formRequested ? (
+        <Suspense fallback={null}>
+          <RoleFormDialog
+            open={formOpen}
+            onClose={() => {
+              setFormOpen(false);
+              setEditingRole(null);
+            }}
+            onSubmit={handleSave}
+            role={editingRole}
+            canEdit={
+              editingRole
+                ? canUpdate &&
+                  canManageRole(editingRole, currentUserIsDeveloper)
+                : canCreate
+            }
+          />
+        </Suspense>
+      ) : null}
 
       <ConfirmationDialog
         open={Boolean(roleToDeactivate)}

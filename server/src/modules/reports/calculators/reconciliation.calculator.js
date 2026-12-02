@@ -1,3 +1,25 @@
+import { EXCEPTION_CODE } from "../reports.constants.js";
+import { runKeyOf } from "../utils/runKey.js";
+import { segmentConsumedSeconds } from "../utils/segments.js";
+
+const TERMINAL_STATUSES = new Set(["COMPLETED", "STOPPED", "BREACHED"]);
+
+function countExceptions(exceptions) {
+  const counts = new Map();
+  for (const row of exceptions) {
+    counts.set(row.code, (counts.get(row.code) || 0) + 1);
+  }
+  return (code) => counts.get(code) || 0;
+}
+
+function zeroCheck(code, actual) {
+  return { code, expected: 0, actual, pass: actual === 0 };
+}
+
+/**
+ * Integrity checks that must all pass before a report can be finalized.
+ * Every check is linear in the size of the dataset.
+ */
 export function reconcile({
   runs,
   compliance,
@@ -5,106 +27,46 @@ export function reconcile({
   segments = [],
   breachEpisodes = [],
 }) {
-  const invalidSegmentExceptions = exceptions.filter(
-    (row) => row.code === "INVALID_SEGMENT",
-  );
-
-  const invalidRuntimeExceptions = exceptions.filter(
-    (row) => row.code === "INVALID_RUNTIME",
-  );
-
-  const missingSnapshotExceptions = exceptions.filter(
-    (row) => row.code === "MISSING_POLICY_SNAPSHOT",
-  );
+  const exceptionCount = countExceptions(exceptions);
 
   const negativeConsumedSegments = segments.filter((row) => {
-    const seconds = Number(
-      row.consumed_business_seconds ?? Number(row.consumed_minutes || 0) * 60,
-    );
-
+    const seconds = segmentConsumedSeconds(row);
     return !Number.isFinite(seconds) || seconds < 0;
-  });
-  const invalidBreachEpisodeExceptions = exceptions.filter(
-    (row) => row.code === "INVALID_BREACH_EPISODE",
-  );
+  }).length;
 
   const invalidTargets = runs.filter((row) => {
     const target = Number(row.target_resolution_minutes);
+    return TERMINAL_STATUSES.has(row.status) && (!Number.isFinite(target) || target < 1);
+  }).length;
 
-    const terminal = ["COMPLETED", "STOPPED", "BREACHED"].includes(row.status);
+  const scopedRunKeys = new Set(runs.map(runKeyOf));
+  const outOfScopeEpisodes = breachEpisodes.filter(
+    (episode) => !scopedRunKeys.has(runKeyOf(episode)),
+  ).length;
 
-    return terminal && (!Number.isFinite(target) || target < 1);
-  });
+  const eligibleActual = compliance.metRuns + compliance.breachedRuns;
 
   const checks = [
     {
       code: "ELIGIBLE_RECONCILIATION",
       expected: compliance.eligibleRuns,
-      actual: compliance.metRuns + compliance.breachedRuns,
-      pass:
-        compliance.eligibleRuns ===
-        compliance.metRuns + compliance.breachedRuns,
+      actual: eligibleActual,
+      pass: compliance.eligibleRuns === eligibleActual,
     },
-    {
-      code: "NON_NEGATIVE_CONSUMED",
-      expected: 0,
-      actual: negativeConsumedSegments.length,
-      pass: negativeConsumedSegments.length === 0,
-    },
-    {
-      code: "VALID_TARGETS",
-      expected: 0,
-      actual: invalidTargets.length,
-      pass: invalidTargets.length === 0,
-    },
-    {
-      code: "POLICY_SNAPSHOT",
-      expected: 0,
-      actual: missingSnapshotExceptions.length,
-      pass: missingSnapshotExceptions.length === 0,
-    },
-    {
-      code: "SEGMENT_SEQUENCE",
-      expected: 0,
-      actual: invalidSegmentExceptions.length,
-      pass: invalidSegmentExceptions.length === 0,
-    },
-    {
-      code: "RUNTIME_INTEGRITY",
-      expected: 0,
-      actual: invalidRuntimeExceptions.length,
-      pass: invalidRuntimeExceptions.length === 0,
-    },
-    {
-      code: "BREACH_EPISODE_INTEGRITY",
-      expected: 0,
-      actual: invalidBreachEpisodeExceptions.length,
-      pass: invalidBreachEpisodeExceptions.length === 0,
-    },
-    {
-      code: "BREACH_EPISODE_SCOPE",
-      expected: 0,
-      actual: breachEpisodes.filter((episode) => {
-        return !runs.some(
-          (run) =>
-            run.ticket_id === episode.ticket_id &&
-            Number(run.run_number) === Number(episode.run_number),
-        );
-      }).length,
-      pass: breachEpisodes.every((episode) =>
-        runs.some(
-          (run) =>
-            run.ticket_id === episode.ticket_id &&
-            Number(run.run_number) === Number(episode.run_number),
-        ),
-      ),
-    },
+    zeroCheck("NON_NEGATIVE_CONSUMED", negativeConsumedSegments),
+    zeroCheck("VALID_TARGETS", invalidTargets),
+    zeroCheck("POLICY_SNAPSHOT", exceptionCount(EXCEPTION_CODE.MISSING_POLICY_SNAPSHOT)),
+    zeroCheck("SEGMENT_SEQUENCE", exceptionCount(EXCEPTION_CODE.INVALID_SEGMENT)),
+    zeroCheck("RUNTIME_INTEGRITY", exceptionCount(EXCEPTION_CODE.INVALID_RUNTIME)),
+    zeroCheck(
+      "BREACH_EPISODE_INTEGRITY",
+      exceptionCount(EXCEPTION_CODE.INVALID_BREACH_EPISODE),
+    ),
+    zeroCheck("BREACH_EPISODE_SCOPE", outOfScopeEpisodes),
   ];
 
-  const passed = checks.every((check) => check.pass);
-
   return {
-    status: passed ? "PASS" : "FAIL",
+    status: checks.every((check) => check.pass) ? "PASS" : "FAIL",
     checks,
     runCount: runs.length,
     segmentCount: segments.length,

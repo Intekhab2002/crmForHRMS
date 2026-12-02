@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { Box, Chip, IconButton, Tooltip } from "@mui/material";
+import { useEventCallback } from "@mui/material/utils";
 
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutline";
@@ -13,7 +15,8 @@ import {
   isDeveloperRole,
   isSuperAdminRole,
 } from "../roles.config";
-import { AppDataGrid } from "../../../components/data-grid";
+// Imported by path (not the barrel) so the DataGrid bundle stays lazy.
+import LazyAppDataGrid from "../../../components/data-grid/LazyAppDataGrid";
 
 function StatusChip({ active }) {
   return (
@@ -32,151 +35,183 @@ export default function RoleTable({
   pagination,
   paginationModel,
   onPaginationModelChange,
-  onEdit,
-  onDelete,
-  onStatusChange,
-  onPermissions,
-  onUsers,
+  onEdit: onEditProp,
+  onDelete: onDeleteProp,
+  onStatusChange: onStatusChangeProp,
+  onPermissions: onPermissionsProp,
+  onUsers: onUsersProp,
   canUpdate = false,
   canDelete = false,
   currentUserIsDeveloper = false,
 }) {
-  const columns = [
-    {
-      field: "name",
-      headerName: "Role",
-      flex: 1,
-      minWidth: 180,
-    },
+  // Stable identities so the memoized columns are not rebuilt every render.
+  const onEdit = useEventCallback((row) => onEditProp?.(row));
+  const onDelete = useEventCallback((row) => onDeleteProp?.(row));
+  const onStatusChange = useEventCallback((row) => onStatusChangeProp?.(row));
+  const onPermissions = useEventCallback((row) => onPermissionsProp?.(row));
+  const onUsers = useEventCallback((row) => onUsersProp?.(row));
 
-    {
-      field: "code",
-      headerName: "Code",
-      flex: 0.9,
-      minWidth: 160,
-    },
-
-    {
-      field: "description",
-      headerName: "Description",
-      flex: 1.5,
-      minWidth: 220,
-    },
-
-    {
-      field: "is_system",
-      headerName: "Type",
-      width: 120,
-
-      renderCell: ({ value }) => (
-        <Chip
-          size="small"
-          label={value ? "System" : "Custom"}
-          variant="outlined"
-        />
-      ),
-    },
-
-    {
-      field: "is_active",
-      headerName: "Status",
-      width: 120,
-
-      renderCell: ({ value }) => <StatusChip active={value} />,
-    },
-
-    {
-      field: "actions",
-      headerName: "Actions",
-      width: 220,
-      sortable: false,
-      filterable: false,
-      disableColumnMenu: true,
-
-      renderCell: ({ row }) => {
-        const developer = isDeveloperRole(row);
-
-        const superAdmin = isSuperAdminRole(row);
-
-        /*
-         * Developer is never exposed
-         * as an ordinary role.
-         */
-        if (developer) {
-          return null;
-        }
-
-        const manageable = canManageRole(row, currentUserIsDeveloper);
-
-        return (
-          <Box>
-            {manageable && canUpdate ? (
-              <Tooltip title="Edit role">
-                <IconButton size="small" onClick={() => onEdit(row)}>
-                  <EditOutlinedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            ) : null}
-
-            {manageable && canUpdate ? (
-              <Tooltip title="Permissions">
-                <IconButton size="small" onClick={() => onPermissions(row)}>
-                  <SecurityOutlinedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            ) : null}
-
-            {manageable && canUpdate && !superAdmin ? (
-              <Tooltip
-                title={row.is_active ? "Deactivate role" : "Activate role"}
-              >
-                <IconButton
-                  size="small"
-                  color={row.is_active ? "warning" : "success"}
-                  aria-label={
-                    row.is_active ? "Deactivate role" : "Activate role"
-                  }
-                  onClick={() => onStatusChange(row)}
-                >
-                  {row.is_active ? (
-                    <BlockOutlinedIcon fontSize="small" />
-                  ) : (
-                    <CheckCircleOutlineOutlinedIcon fontSize="small" />
-                  )}
-                </IconButton>
-              </Tooltip>
-            ) : null}
-
-            <Tooltip title="Assigned users">
-              <IconButton size="small" onClick={() => onUsers(row)}>
-                <PeopleOutlinedIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-
-            {manageable && canDelete ? (
-              <Tooltip title="Delete role">
-                <IconButton
-                  size="small"
-                  color="error"
-                  onClick={() => onDelete(row)}
-                >
-                  <DeleteOutlineOutlinedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            ) : null}
-
-            {superAdmin && !currentUserIsDeveloper ? (
-              <Chip size="small" label="Protected" variant="outlined" />
-            ) : null}
-          </Box>
-        );
+  const columns = useMemo(
+    () => [
+      {
+        field: "name",
+        headerName: "Role",
+        flex: 1,
+        minWidth: 180,
       },
-    },
-  ];
+
+      {
+        field: "code",
+        headerName: "Code",
+        flex: 0.9,
+        minWidth: 160,
+      },
+
+      {
+        field: "description",
+        headerName: "Description",
+        flex: 1.5,
+        minWidth: 220,
+      },
+
+      {
+        field: "is_system",
+        headerName: "Type",
+        width: 120,
+
+        renderCell: ({ value }) => (
+          <Chip
+            size="small"
+            label={value ? "System" : "Custom"}
+            variant="outlined"
+          />
+        ),
+      },
+
+      {
+        field: "is_active",
+        headerName: "Status",
+        width: 120,
+
+        renderCell: ({ value }) => <StatusChip active={value} />,
+      },
+
+      {
+        field: "actions",
+        headerName: "Actions",
+        width: 220,
+        sortable: false,
+        filterable: false,
+        disableColumnMenu: true,
+
+        renderCell: ({ row }) => {
+          const developer = isDeveloperRole(row);
+
+          const superAdmin = isSuperAdminRole(row);
+
+          /*
+           * Developer is never exposed
+           * as an ordinary role.
+           */
+          if (developer) {
+            return null;
+          }
+
+          const manageable = canManageRole(row, currentUserIsDeveloper);
+          const name = row.name ?? row.code;
+
+          return (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.25 }}>
+              {manageable && canUpdate ? (
+                <Tooltip title="Edit role">
+                  <IconButton
+                    size="small"
+                    onClick={() => onEdit(row)}
+                    aria-label={`Edit role ${name}`}
+                  >
+                    <EditOutlinedIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+
+              {manageable && canUpdate ? (
+                <Tooltip title="Permissions">
+                  <IconButton
+                    size="small"
+                    onClick={() => onPermissions(row)}
+                    aria-label={`Permissions of ${name}`}
+                  >
+                    <SecurityOutlinedIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+
+              {manageable && canUpdate && !superAdmin ? (
+                <Tooltip
+                  title={row.is_active ? "Deactivate role" : "Activate role"}
+                >
+                  <IconButton
+                    size="small"
+                    color={row.is_active ? "warning" : "success"}
+                    aria-label={`${row.is_active ? "Deactivate" : "Activate"} role ${name}`}
+                    onClick={() => onStatusChange(row)}
+                  >
+                    {row.is_active ? (
+                      <BlockOutlinedIcon fontSize="small" />
+                    ) : (
+                      <CheckCircleOutlineOutlinedIcon fontSize="small" />
+                    )}
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+
+              <Tooltip title="Assigned users">
+                <IconButton
+                  size="small"
+                  onClick={() => onUsers(row)}
+                  aria-label={`Users assigned to ${name}`}
+                >
+                  <PeopleOutlinedIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+
+              {manageable && canDelete ? (
+                <Tooltip title="Delete role">
+                  <IconButton
+                    size="small"
+                    color="error"
+                    onClick={() => onDelete(row)}
+                    aria-label={`Delete role ${name}`}
+                  >
+                    <DeleteOutlineOutlinedIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+
+              {superAdmin && !currentUserIsDeveloper ? (
+                <Chip size="small" label="Protected" variant="outlined" />
+              ) : null}
+            </Box>
+          );
+        },
+      },
+    ],
+    [
+      canUpdate,
+      canDelete,
+      currentUserIsDeveloper,
+      onEdit,
+      onDelete,
+      onStatusChange,
+      onPermissions,
+      onUsers,
+    ],
+  );
 
   return (
-    <AppDataGrid
+    <LazyAppDataGrid
       rows={roles}
+      ariaLabel="Roles"
       columns={columns}
       loading={loading}
       pagination
@@ -185,11 +220,9 @@ export default function RoleTable({
       paginationModel={paginationModel}
       onPaginationModelChange={onPaginationModelChange}
       pageSizeOptions={[20, 50, 100]}
-      getRowId={(row) => row.id}
-      height="clamp(420px, calc(100vh - 390px), 720px)"
-      slots={{
-        noRowsOverlay: () => <Box sx={{ p: 4 }}>No roles found.</Box>,
-      }}
+      minHeight={420}
+      containerSx={{ flex: 1 }}
+      emptyMessage="No roles found."
     />
   );
 }

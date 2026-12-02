@@ -1,182 +1,142 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  Alert,
-  Button,
-  Divider,
-  FormControlLabel,
-  Grid,
-  Paper,
-  Stack,
-  Switch,
-  TextField,
-  Typography,
-} from "@mui/material";
+import { useState } from "react";
+import { Alert, Button, Grid, Typography } from "@mui/material";
 import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
-import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import { useLocation, useNavigate, useParams } from "react-router";
-import CanAccess from "../../../components/rbac/CanAccess";
 import PageHeader from "../../../components/page/PageHeader";
+import { useAuth } from "../../../context/useAuth";
+import SlaCalendarForm from "../components/SlaCalendarForm";
+import {
+  EMPTY_SLA_CALENDAR,
+  toSlaCalendarFormValues,
+} from "../utils/slaCalendarForm";
 import SlaHolidayCalendar from "../components/SlaHolidayCalendar";
 import SlaHolidayDialog from "../components/SlaHolidayDialog";
-import slaApi from "../services/sla.api";
-import { SLA_PERMISSIONS, SLA_ROUTES } from "../config/sla.config";
 import SlaHolidayList from "../components/SlaHolidayList";
 import SlaHolidayExcelActions from "../components/SlaHolidayExcelActions";
+import slaApi from "../services/sla.api";
+import { useAsyncResource } from "../hooks/useAsyncResource";
+import { SLA_PERMISSIONS, SLA_ROUTES } from "../config/sla.config";
 import { moveMonth } from "../utils/slaCalendar";
+import { getSlaErrorMessage } from "../utils/slaErrors";
+
+const CLOSED_DIALOG = Object.freeze({
+  open: false,
+  holiday: null,
+  initialDate: "",
+});
+
+function useSlaPermissions() {
+  const { canAccess } = useAuth();
+  const can = (permission) => canAccess({ permission });
+
+  return {
+    calendarCreate: can(SLA_PERMISSIONS.calendarCreate),
+    calendarUpdate: can(SLA_PERMISSIONS.calendarUpdate),
+    holidayCreate: can(SLA_PERMISSIONS.holidayCreate),
+    holidayUpdate: can(SLA_PERMISSIONS.holidayUpdate),
+    holidayDelete: can(SLA_PERMISSIONS.holidayDelete),
+  };
+}
 
 export default function SlaCalendarDetailPage() {
   const { calendarId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const permissions = useSlaPermissions();
 
-  const createCalendarPath = `${SLA_ROUTES.calendars}/new`;
+  const isNew = location.pathname === SLA_ROUTES.calendarCreate;
+  const hasCalendar =
+    !isNew && typeof calendarId === "string" && calendarId.trim().length > 0;
 
-  const isNew = location.pathname === createCalendarPath;
-
-  const hasCalendarId =
-    typeof calendarId === "string" && calendarId.trim().length > 0;
-  const [calendar, setCalendar] = useState({
-    code: "",
-    name: "",
-    timezone: "Asia/Kolkata",
-    businessHoursPerDay: 8,
-    workdayStartTime: "09:00",
-    workdayEndTime: "17:00",
-    includeSaturday: false,
-    includeSunday: false,
-    isActive: true,
-  });
   const today = new Date();
-
   const [year, setYear] = useState(today.getFullYear());
   const [monthIndex, setMonthIndex] = useState(today.getMonth());
-  const [holidays, setHolidays] = useState([]);
-  const [holidayDialog, setHolidayDialog] = useState({
-    open: false,
-    holiday: null,
-    initialDate: "",
-  });
+  const [holidayDialog, setHolidayDialog] = useState(CLOSED_DIALOG);
+  const [savingCalendar, setSavingCalendar] = useState(false);
+  const [savingHoliday, setSavingHoliday] = useState(false);
   const [deletingHoliday, setDeletingHoliday] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
 
-  const loadHolidays = useCallback(
-    async (targetYear = year) => {
-      if (isNew || !hasCalendarId) return;
-
-      const list = await slaApi.listHolidays(calendarId, targetYear);
-      setHolidays(list ?? []);
-    },
-    [calendarId, hasCalendarId, isNew, year],
+  const calendarQuery = useAsyncResource(
+    () => slaApi.getCalendar(calendarId),
+    calendarId ?? null,
+    { enabled: hasCalendar },
   );
-  const load = useCallback(async () => {
-    if (isNew || !hasCalendarId) return;
 
-    setError("");
+  const holidaysQuery = useAsyncResource(
+    () => slaApi.listHolidays(calendarId, year),
+    [calendarId ?? null, year],
+    { enabled: hasCalendar },
+  );
+
+  const calendar = calendarQuery.data ?? null;
+  const holidays = holidaysQuery.data ?? [];
+  const loadError = calendarQuery.error ?? holidaysQuery.error;
+
+  const runAction = async (setBusy, action, fallbackMessage) => {
+    setBusy(true);
+    setActionError("");
 
     try {
-      const [item, holidayList] = await Promise.all([
-        slaApi.getCalendar(calendarId),
-        slaApi.listHolidays(calendarId, year),
-      ]);
-
-      setCalendar({
-        code: item.code,
-        name: item.name,
-        timezone: item.timezone,
-        businessHoursPerDay: Number(item.business_hours_per_day),
-        workdayStartTime: item.workday_start_time?.slice(0, 5) ?? "09:00",
-        workdayEndTime: item.workday_end_time?.slice(0, 5) ?? "17:00",
-        includeSaturday: item.include_saturday,
-        includeSunday: item.include_sunday,
-        isActive: item.is_active,
-      });
-
-      setHolidays(holidayList ?? []);
+      await action();
+      return true;
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to load calendar.",
-      );
-
-      throw requestError;
+      setActionError(getSlaErrorMessage(requestError, fallbackMessage));
+      return false;
+    } finally {
+      setBusy(false);
     }
-  }, [calendarId, hasCalendarId, isNew, year]);
+  };
 
-  useEffect(() => {
-    if (isNew || !hasCalendarId) {
-      return undefined;
+  const saveCalendar = (payload) =>
+    runAction(
+      setSavingCalendar,
+      async () => {
+        if (isNew) {
+          const item = await slaApi.createCalendar(payload);
+          navigate(SLA_ROUTES.calendarDetail(item.id), { replace: true });
+        } else {
+          await slaApi.updateCalendar(calendarId, payload);
+          calendarQuery.reload();
+        }
+      },
+      "Unable to save calendar.",
+    );
+
+  const closeHolidayDialog = () => setHolidayDialog(CLOSED_DIALOG);
+
+  const saveHoliday = async (payload) => {
+    const saved = await runAction(
+      setSavingHoliday,
+      () =>
+        holidayDialog.holiday
+          ? slaApi.updateHoliday(calendarId, holidayDialog.holiday.id, payload)
+          : slaApi.createHoliday(calendarId, payload),
+      "Unable to save holiday.",
+    );
+
+    if (saved) {
+      closeHolidayDialog();
+      holidaysQuery.reload();
     }
+  };
 
-    let active = true;
-
-    const fetchCalendar = async () => {
-      try {
-        const item = await slaApi.getCalendar(calendarId);
-
-        if (!active) return;
-
-        setCalendar({
-          code: item.code,
-          name: item.name,
-          timezone: item.timezone,
-          businessHoursPerDay: Number(item.business_hours_per_day),
-          workdayStartTime: item.workday_start_time?.slice(0, 5) ?? "09:00",
-          workdayEndTime: item.workday_end_time?.slice(0, 5) ?? "17:00",
-          includeSaturday: item.include_saturday,
-          includeSunday: item.include_sunday,
-          isActive: item.is_active,
-        });
-      } catch (requestError) {
-        if (!active) return;
-
-        setError(
-          requestError.response?.data?.message ??
-            requestError.message ??
-            "Unable to load calendar.",
-        );
-      }
-    };
-
-    void fetchCalendar();
-
-    return () => {
-      active = false;
-    };
-  }, [calendarId, isNew, hasCalendarId]);
-
-  useEffect(() => {
-    if (isNew || !hasCalendarId) {
-      return undefined;
+  const deleteHoliday = async (holiday) => {
+    if (!holiday?.id || !window.confirm(`Remove holiday “${holiday.name}”?`)) {
+      return;
     }
 
-    let active = true;
+    const removed = await runAction(
+      setDeletingHoliday,
+      () => slaApi.deleteHoliday(calendarId, holiday.id),
+      "Unable to remove holiday.",
+    );
 
-    const fetchHolidays = async () => {
-      try {
-        const list = await slaApi.listHolidays(calendarId, year);
-
-        if (!active) return;
-
-        setHolidays(list ?? []);
-      } catch (requestError) {
-        if (!active) return;
-
-        setError(
-          requestError.response?.data?.message ??
-            requestError.message ??
-            "Unable to load holidays.",
-        );
-      }
-    };
-
-    void fetchHolidays();
-
-    return () => {
-      active = false;
-    };
-  }, [calendarId, isNew, hasCalendarId, year]);
+    if (removed) {
+      closeHolidayDialog();
+      holidaysQuery.reload();
+    }
+  };
 
   const handleMonthChange = (offset) => {
     const next = moveMonth(year, monthIndex, offset);
@@ -185,131 +145,36 @@ export default function SlaCalendarDetailPage() {
     setMonthIndex(next.monthIndex);
   };
 
-  const openHolidayForDate = (dateKey) => {
-    setHolidayDialog({
-      open: true,
-      holiday: null,
-      initialDate: dateKey,
-    });
-  };
+  const openHolidayForDate = (dateKey) =>
+    setHolidayDialog({ open: true, holiday: null, initialDate: dateKey });
 
-  const openHolidayForEdit = (holiday) => {
+  const openHolidayForEdit = (holiday) =>
     setHolidayDialog({
       open: true,
       holiday,
       initialDate: holiday.holiday_date,
     });
-  };
 
-  const saveCalendar = async () => {
-    setSaving(true);
-    setError("");
-    try {
-      const payload = {
-        code: calendar.code.trim(),
-        name: calendar.name.trim(),
-        timezone: calendar.timezone.trim(),
-        businessHoursPerDay: Number(calendar.businessHoursPerDay),
-        workdayStartTime: calendar.workdayStartTime,
-        workdayEndTime: calendar.workdayEndTime,
-        includeSaturday: calendar.includeSaturday,
-        includeSunday: calendar.includeSunday,
-        isActive: calendar.isActive,
-      };
-      const item = isNew
-        ? await slaApi.createCalendar(payload)
-        : await slaApi.updateCalendar(calendarId, payload);
-      if (isNew)
-        navigate(SLA_ROUTES.calendarDetail(item.id), { replace: true });
-      else await load();
-    } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to save calendar.",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
+  const canSaveCalendar = isNew
+    ? permissions.calendarCreate
+    : permissions.calendarUpdate;
 
-  const saveHoliday = async (payload) => {
-    if (isNew || !hasCalendarId) {
-      setError("Save the calendar before adding holidays.");
-      return;
-    }
-
-    setSaving(true);
-    setError("");
-
-    try {
-      if (holidayDialog.holiday) {
-        await slaApi.updateHoliday(
-          calendarId,
-          holidayDialog.holiday.id,
-          payload,
-        );
-      } else {
-        await slaApi.createHoliday(calendarId, payload);
-      }
-
-      setHolidayDialog({
-        open: false,
-        holiday: null,
-        initialDate: "",
-      });
-
-      await loadHolidays(year);
-    } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to save holiday.",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const deleteHoliday = async (holiday) => {
-    if (!holiday?.id) {
-      return;
-    }
-
-    if (!window.confirm(`Remove holiday “${holiday.name}”?`)) {
-      return;
-    }
-
-    setDeletingHoliday(true);
-    setError("");
-
-    try {
-      await slaApi.deleteHoliday(calendarId, holiday.id);
-
-      setHolidayDialog({
-        open: false,
-        holiday: null,
-        initialDate: "",
-      });
-
-      await loadHolidays(year);
-    } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to remove holiday.",
-      );
-    } finally {
-      setDeletingHoliday(false);
-    }
-  };
+  if (hasCalendar && !calendar) {
+    return calendarQuery.loading ? (
+      <Typography>Loading SLA calendar…</Typography>
+    ) : (
+      <Alert severity="error">
+        {getSlaErrorMessage(calendarQuery.error, "SLA calendar not found.")}
+      </Alert>
+    );
+  }
 
   return (
     <>
       <Grid container spacing={1}>
         <Grid size={{ xs: 12 }}>
           <PageHeader
-            title={isNew ? "Create SLA calendar" : calendar.name}
+            title={isNew ? "Create SLA calendar" : (calendar?.name ?? "SLA calendar")}
             description="Business time is authoritative on the server; this screen manages its configuration."
             actions={
               <Button
@@ -322,133 +187,25 @@ export default function SlaCalendarDetailPage() {
             }
           />
         </Grid>
-        {error ? <Alert severity="error">{error}</Alert> : null}
+        {actionError || loadError ? (
+          <Grid size={{ xs: 12 }}>
+            <Alert severity="error">
+              {actionError || getSlaErrorMessage(loadError, "Unable to load data.")}
+            </Alert>
+          </Grid>
+        ) : null}
         <Grid size={{ xs: 12 }}>
-          <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
-            <Stack spacing={1}>
-              <Typography variant="h6">Working calendar</Typography>
-              <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
-                <TextField
-                  fullWidth
-                  label="Code"
-                  value={calendar.code}
-                  onChange={(e) =>
-                    setCalendar({ ...calendar, code: e.target.value })
-                  }
-                />
-                <TextField
-                  fullWidth
-                  label="Name"
-                  value={calendar.name}
-                  onChange={(e) =>
-                    setCalendar({ ...calendar, name: e.target.value })
-                  }
-                />
-                <TextField
-                  fullWidth
-                  label="Timezone"
-                  value={calendar.timezone}
-                  onChange={(e) =>
-                    setCalendar({ ...calendar, timezone: e.target.value })
-                  }
-                />
-              </Stack>
-              <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
-                <TextField
-                  fullWidth
-                  type="number"
-                  label="Business hours/day"
-                  value={calendar.businessHoursPerDay}
-                  onChange={(e) =>
-                    setCalendar({
-                      ...calendar,
-                      businessHoursPerDay: e.target.value,
-                    })
-                  }
-                  inputProps={{ min: 0.01, max: 24, step: 0.5 }}
-                />
-                <TextField
-                  fullWidth
-                  type="time"
-                  label="Workday start"
-                  value={calendar.workdayStartTime}
-                  onChange={(e) =>
-                    setCalendar({
-                      ...calendar,
-                      workdayStartTime: e.target.value,
-                    })
-                  }
-                  InputLabelProps={{ shrink: true }}
-                />
-                <TextField
-                  fullWidth
-                  type="time"
-                  label="Workday end"
-                  value={calendar.workdayEndTime}
-                  onChange={(e) =>
-                    setCalendar({ ...calendar, workdayEndTime: e.target.value })
-                  }
-                  InputLabelProps={{ shrink: true }}
-                />
-              </Stack>
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={calendar.includeSaturday}
-                      onChange={(e) =>
-                        setCalendar({
-                          ...calendar,
-                          includeSaturday: e.target.checked,
-                        })
-                      }
-                    />
-                  }
-                  label="Include Saturday"
-                />
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={calendar.includeSunday}
-                      onChange={(e) =>
-                        setCalendar({
-                          ...calendar,
-                          includeSunday: e.target.checked,
-                        })
-                      }
-                    />
-                  }
-                  label="Include Sunday"
-                />
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={calendar.isActive}
-                      onChange={(e) =>
-                        setCalendar({ ...calendar, isActive: e.target.checked })
-                      }
-                    />
-                  }
-                  label={calendar.isActive ? "Active" : "Inactive"}
-                />
-              </Stack>
-              <Divider />
-              <CanAccess permission={SLA_PERMISSIONS.calendarUpdate}>
-                <Button
-                  variant="contained"
-                  startIcon={<SaveOutlinedIcon />}
-                  onClick={saveCalendar}
-                  disabled={
-                    saving || !calendar.code.trim() || !calendar.name.trim()
-                  }
-                >
-                  {saving ? "Saving…" : "Save calendar"}
-                </Button>
-              </CanAccess>
-            </Stack>
-          </Paper>
+          <SlaCalendarForm
+            key={calendar ? `${calendar.id}:${calendar.updated_at}` : "new"}
+            initialValues={
+              calendar ? toSlaCalendarFormValues(calendar) : EMPTY_SLA_CALENDAR
+            }
+            onSubmit={saveCalendar}
+            saving={savingCalendar}
+            canSave={canSaveCalendar}
+          />
         </Grid>
-        {!isNew ? (
+        {hasCalendar ? (
           <>
             <Grid size={{ xs: 12, md: 8 }}>
               <SlaHolidayCalendar
@@ -459,23 +216,25 @@ export default function SlaCalendarDetailPage() {
                 onDateClick={openHolidayForDate}
                 onEdit={openHolidayForEdit}
                 onDelete={deleteHoliday}
-                canCreate
-                canUpdate
-                canDelete
+                canCreate={permissions.holidayCreate}
+                canUpdate={permissions.holidayUpdate}
+                canDelete={permissions.holidayDelete}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 4 }}>
               <SlaHolidayList
                 year={year}
                 holidays={holidays}
-                onHolidayClick={openHolidayForEdit}
+                onHolidayClick={
+                  permissions.holidayUpdate ? openHolidayForEdit : undefined
+                }
               />
             </Grid>
             <Grid size={12}>
               <SlaHolidayExcelActions
                 calendarId={calendarId}
                 year={year}
-                onImported={() => loadHolidays(year)}
+                onImported={holidaysQuery.reload}
               />
             </Grid>
           </>
@@ -485,18 +244,12 @@ export default function SlaCalendarDetailPage() {
         open={holidayDialog.open}
         holiday={holidayDialog.holiday}
         initialDate={holidayDialog.initialDate}
-        onClose={() =>
-          setHolidayDialog({
-            open: false,
-            holiday: null,
-            initialDate: "",
-          })
-        }
+        onClose={closeHolidayDialog}
         onSave={saveHoliday}
         onDelete={deleteHoliday}
-        saving={saving}
+        saving={savingHoliday}
         deleting={deletingHoliday}
-        canDelete
+        canDelete={permissions.holidayDelete}
       />
     </>
   );

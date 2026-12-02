@@ -161,13 +161,13 @@ const FROM = `
     LEFT JOIN ticket_sla ts
         ON ts.ticket_id = t.id
 
-    LEFT JOIN users requester
+    LEFT JOIN display_users requester
         ON requester.id = t.requester_user_id
 
-    LEFT JOIN users creator
+    LEFT JOIN display_users creator
         ON creator.id = t.created_by_user_id
 
-    LEFT JOIN users assignee
+    LEFT JOIN display_users assignee
         ON assignee.id = t.assigned_user_id
 
     LEFT JOIN organizations organization
@@ -629,6 +629,7 @@ async function findUserForAssignment(id, tx = null) {
         SELECT id, status
         FROM users
         WHERE id = $1::UUID
+          AND NOT crm_is_hidden_user(id)
         LIMIT 1;
     `,
     [id],
@@ -680,15 +681,8 @@ async function getAssignableUsers(tx = null) {
             u.designation
         FROM users u
         WHERE u.status = 'active'
-          AND NOT EXISTS (
-              SELECT 1
-              FROM user_roles ur
-              INNER JOIN roles r
-                  ON r.id = ur.role_id
-              WHERE ur.user_id = u.id
-                AND LOWER(r.code) = 'developer'
-                AND r.is_active = TRUE
-          )
+          -- Hidden (Developer) accounts are never assignable.
+          AND NOT crm_is_hidden_user(u.id)
         ORDER BY
             u.first_name ASC,
             u.last_name ASC,

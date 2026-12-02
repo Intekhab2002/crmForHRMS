@@ -14,6 +14,7 @@ function assertField(key) {
     });
   }
 }
+
 async function requirePolicy(id, tx = null) {
   const item = await repository.onePolicy(id, tx);
   if (!item)
@@ -22,48 +23,181 @@ async function requirePolicy(id, tx = null) {
     });
   return item;
 }
-async function list(options = {}) {
-  return repository.listPolicies(options);
+
+async function requireCalendar(calendarId, tx) {
+  const calendar = await repository.oneCalendar(calendarId, tx);
+
+  if (!calendar) {
+    throw AppError.notFound("Selected SLA calendar was not found.", {
+      code: SLA_ERROR_CODES.CALENDAR_NOT_FOUND,
+    });
+  }
+
+  return calendar;
 }
-async function getById(id) {
-  return requirePolicy(id);
-}
-async function create(data, actorUserId, tx = null) {
-  assertField(data.triggerFieldKey);
-  assertField(data.durationFieldKey);
-  return repository.createPolicy(
-    {
-      ...data,
-      actorUserId,
-      code: resolver.normalizeValueKey(data.code),
-      triggerValueKey: resolver.normalizeValueKey(data.triggerValueKey),
-    },
-    tx,
-  );
-}
-async function update(id, data, actorUserId, tx = null) {
-  await requirePolicy(id, tx);
-  if (data.triggerFieldKey) assertField(data.triggerFieldKey);
-  if (data.durationFieldKey) assertField(data.durationFieldKey);
-  const normalized = { ...data, actorUserId };
-  if (normalized.code)
+
+/** Normalizes machine keys of a (partial) policy payload. */
+function normalizePolicyKeys(data) {
+  const normalized = { ...data };
+
+  if (normalized.triggerFieldKey) assertField(normalized.triggerFieldKey);
+  if (normalized.durationFieldKey) assertField(normalized.durationFieldKey);
+
+  if (normalized.code) {
     normalized.code = resolver.normalizeValueKey(normalized.code);
-  if (normalized.triggerValueKey)
+  }
+
+  if (normalized.triggerValueKey) {
     normalized.triggerValueKey = resolver.normalizeValueKey(
       normalized.triggerValueKey,
     );
-  return repository.updatePolicy(id, normalized, tx);
+  }
+
+  return normalized;
 }
-async function setActive(id, active, actorUserId, tx = null) {
-  await requirePolicy(id, tx);
-  return repository.setPolicyActive(id, active, actorUserId, tx);
+
+function toIsoOrNull(value) {
+  return value ? new Date(value).toISOString() : null;
 }
+
+/**
+ * Two active policies with the same trigger and priority must not be
+ * effective at the same time, otherwise policy resolution is ambiguous.
+ * A policy may be scheduled to take over once another one ends.
+ */
+async function assertNoOverlap(candidate, excludeId, tx) {
+  if (!candidate.is_active) {
+    return;
+  }
+
+  const from = toIsoOrNull(candidate.effective_from);
+  const to = toIsoOrNull(candidate.effective_to);
+
+  if (from && to && new Date(to) <= new Date(from)) {
+    throw AppError.validation("Effective to must be later than effective from.");
+  }
+
+  await repository.lockPolicyTrigger(
+    candidate.trigger_field_key,
+    candidate.trigger_value_key,
+    tx,
+  );
+
+  const overlapping = await repository.findOverlappingPolicy(
+    {
+      excludeId,
+      field: candidate.trigger_field_key,
+      value: candidate.trigger_value_key,
+      priority: Number(candidate.priority),
+      effectiveFrom: from,
+      effectiveTo: to,
+    },
+    tx,
+  );
+
+  if (overlapping) {
+    throw AppError.conflict(
+      `Policy "${overlapping.name}" already applies to this trigger with the same priority during the selected effective period.`,
+      { code: "SLA_POLICY_OVERLAP" },
+    );
+  }
+}
+
+/** Merges a partial update into the stored policy row for validation. */
+function mergePolicy(current, data) {
+  return {
+    trigger_field_key: data.triggerFieldKey ?? current.trigger_field_key,
+    trigger_value_key: data.triggerValueKey ?? current.trigger_value_key,
+    priority: data.priority ?? current.priority,
+    is_active: data.isActive ?? current.is_active,
+    effective_from: data.effectiveFrom ?? current.effective_from,
+    effective_to: Object.hasOwn(data, "effectiveTo")
+      ? data.effectiveTo
+      : current.effective_to,
+  };
+}
+
+function newPolicyRow(data) {
+  return {
+    trigger_field_key: data.triggerFieldKey,
+    trigger_value_key: data.triggerValueKey,
+    priority: data.priority ?? 100,
+    is_active: data.isActive ?? true,
+    effective_from: data.effectiveFrom ?? new Date(),
+    effective_to: data.effectiveTo ?? null,
+  };
+}
+
+async function list(options = {}) {
+  return repository.listPolicies(options);
+}
+
+async function getById(id) {
+  return requirePolicy(id);
+}
+
+/** Creates the policy row inside an existing transaction. */
+async function createInTransaction(data, actorUserId, tx) {
+  await requireCalendar(data.calendarId, tx);
+  await assertNoOverlap(newPolicyRow(data), null, tx);
+
+  return repository.createPolicy({ ...data, actorUserId }, tx);
+}
+
+/** Updates the policy row inside an existing transaction. */
+async function updateInTransaction(id, data, actorUserId, tx) {
+  const current = await requirePolicy(id, tx);
+
+  if (data.calendarId) {
+    await requireCalendar(data.calendarId, tx);
+  }
+
+  await assertNoOverlap(mergePolicy(current, data), id, tx);
+
+  const policy = await repository.updatePolicy(id, { ...data, actorUserId }, tx);
+
+  if (!policy) {
+    throw AppError.notFound("SLA policy not found.", {
+      code: SLA_ERROR_CODES.POLICY_NOT_FOUND,
+    });
+  }
+
+  return policy;
+}
+
+async function create(data, actorUserId) {
+  assertField(data.triggerFieldKey);
+  assertField(data.durationFieldKey);
+
+  const normalized = normalizePolicyKeys(data);
+
+  return executeTransaction((tx) =>
+    createInTransaction(normalized, actorUserId, tx),
+  );
+}
+
+async function update(id, data, actorUserId) {
+  const normalized = normalizePolicyKeys(data);
+
+  return executeTransaction((tx) =>
+    updateInTransaction(id, normalized, actorUserId, tx),
+  );
+}
+
+async function setActive(id, active, actorUserId) {
+  return executeTransaction(async (tx) => {
+    const current = await requirePolicy(id, tx);
+
+    await assertNoOverlap({ ...current, is_active: active }, id, tx);
+
+    return repository.setPolicyActive(id, active, actorUserId, tx);
+  });
+}
+
 async function resolve(field, value, at, tx = null) {
   assertField(field);
 
-  const normalizedValue = String(value ?? "")
-    .trim()
-    .toLowerCase();
+  const normalizedValue = resolver.normalizeValueKey(value);
 
   if (!normalizedValue) {
     return null;
@@ -108,9 +242,7 @@ function normalizeConfiguration(data) {
   }
 
   return {
-    ...data,
-    code: resolver.normalizeValueKey(data.code),
-    triggerValueKey: resolver.normalizeValueKey(data.triggerValueKey),
+    ...normalizePolicyKeys(data),
     rules: normalizedRules,
   };
 }
@@ -196,24 +328,10 @@ async function synchronizeConfigurationRules(policyId, submittedRules, tx) {
  * Create a policy and its rules in one transaction.
  */
 async function createConfiguration(data, actorUserId) {
+  const normalized = normalizeConfiguration(data);
+
   return executeTransaction(async (tx) => {
-    const normalized = normalizeConfiguration(data);
-
-    const calendar = await repository.oneCalendar(normalized.calendarId, tx);
-
-    if (!calendar) {
-      throw AppError.notFound("Selected SLA calendar was not found.", {
-        code: SLA_ERROR_CODES.CALENDAR_NOT_FOUND,
-      });
-    }
-
-    const policy = await repository.createPolicy(
-      {
-        ...normalized,
-        actorUserId,
-      },
-      tx,
-    );
+    const policy = await createInTransaction(normalized, actorUserId, tx);
 
     const rules = await synchronizeConfigurationRules(
       policy.id,
@@ -221,44 +339,24 @@ async function createConfiguration(data, actorUserId) {
       tx,
     );
 
-    return {
-      ...policy,
-      rules,
-    };
+    return { ...policy, rules };
   });
 }
 
 /**
- * Update a policy and all its rules atomically.
+ * Update a policy and all its rules atomically. Omitted optional fields
+ * (priority, isActive, effective dates, description) keep their stored values.
  */
 async function updateConfiguration(policyId, data, actorUserId) {
+  const normalized = normalizeConfiguration(data);
+
   return executeTransaction(async (tx) => {
-    const normalized = normalizeConfiguration(data);
-
-    await requirePolicy(policyId, tx);
-
-    const calendar = await repository.oneCalendar(normalized.calendarId, tx);
-
-    if (!calendar) {
-      throw AppError.notFound("Selected SLA calendar was not found.", {
-        code: SLA_ERROR_CODES.CALENDAR_NOT_FOUND,
-      });
-    }
-
-    const policy = await repository.updatePolicy(
+    const policy = await updateInTransaction(
       policyId,
-      {
-        ...normalized,
-        actorUserId,
-      },
+      normalized,
+      actorUserId,
       tx,
     );
-
-    if (!policy) {
-      throw AppError.notFound("SLA policy not found.", {
-        code: SLA_ERROR_CODES.POLICY_NOT_FOUND,
-      });
-    }
 
     const rules = await synchronizeConfigurationRules(
       policyId,
@@ -266,10 +364,7 @@ async function updateConfiguration(policyId, data, actorUserId) {
       tx,
     );
 
-    return {
-      ...policy,
-      rules,
-    };
+    return { ...policy, rules };
   });
 }
 

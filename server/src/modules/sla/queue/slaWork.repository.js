@@ -38,6 +38,58 @@ export async function enqueueWork({
   return result.rows[0] ?? null;
 }
 
+/**
+ * Enqueues many ticket work items of one type in a single statement, with the
+ * same idempotency rule as enqueueWork(). Duplicate ticket ids are ignored.
+ *
+ * @param {object} options
+ * @param {string} options.workType
+ * @param {Array<{ticketId: string, priority?: number}>} options.items
+ * @param {object} [options.payload]
+ * @returns {Promise<number>} Number of items inserted or refreshed.
+ */
+export async function enqueueWorkBatch({
+  workType,
+  items,
+  payload = {},
+  maxAttempts = 8,
+  defaultPriority = 100,
+}) {
+  const unique = new Map();
+
+  for (const item of items ?? []) {
+    if (item?.ticketId && !unique.has(item.ticketId)) {
+      unique.set(item.ticketId, item.priority ?? defaultPriority);
+    }
+  }
+
+  if (!unique.size) {
+    return 0;
+  }
+
+  const result = await query(
+    `INSERT INTO sla_work_items
+       (work_type, ticket_id, payload, priority, max_attempts, available_at)
+     SELECT $1, item.ticket_id, $4::jsonb, item.priority, $5, CURRENT_TIMESTAMP
+       FROM unnest($2::uuid[], $3::smallint[]) AS item(ticket_id, priority)
+     ON CONFLICT (work_type, ticket_id)
+       WHERE ticket_id IS NOT NULL AND status IN ('PENDING', 'PROCESSING')
+     DO UPDATE SET
+       priority = LEAST(sla_work_items.priority, EXCLUDED.priority),
+       available_at = LEAST(sla_work_items.available_at, EXCLUDED.available_at),
+       updated_at = CURRENT_TIMESTAMP`,
+    [
+      workType,
+      [...unique.keys()],
+      [...unique.values()],
+      JSON.stringify(payload),
+      maxAttempts,
+    ],
+  );
+
+  return result.rowCount;
+}
+
 /** Reclaim expired leases, then claim a bounded batch with SKIP LOCKED. */
 export async function claimWork({ workerId, limit = 25, leaseMs = 120_000 }) {
   const leaseToken = randomUUID();
@@ -172,6 +224,7 @@ export async function queueMetrics() {
 
 export default Object.freeze({
   enqueueWork,
+  enqueueWorkBatch,
   claimWork,
   completeWork,
   failWork,

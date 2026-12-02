@@ -135,10 +135,7 @@ export default function TicketQuickUpdate({
                     onValueChange(field.key, event.target.value)
                   }
                 >
-                  <MenuItem value="">
-                    <em>Not set</em>
-                  </MenuItem>
-
+         
                   {fieldOptions.map((option) => (
                     <MenuItem key={option.value} value={String(option.value)}>
                       {option.label}

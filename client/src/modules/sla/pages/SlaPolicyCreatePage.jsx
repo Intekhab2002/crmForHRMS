@@ -4,22 +4,28 @@ import PageHeader from "../../../components/page/PageHeader";
 import SlaPolicyForm from "../components/SlaPolicyForm";
 import slaApi from "../services/sla.api";
 import { SLA_ROUTES } from "../config/sla.config";
+import { getSlaErrorMessage } from "../utils/slaErrors";
 import { useNotification } from "../../../components/feedback";
 
 export default function SlaPolicyCreatePage() {
   const navigate = useNavigate();
-  const { success } = useNotification();
+  const { success, error: notifyError } = useNotification();
 
   const submit = async (values) => {
-    const policy = await slaApi.createPolicyConfiguration({
-      ...values,
-      priority: Number(values.priority),
-      rules: values.rules ?? [],
-    });
+    try {
+      const policy = await slaApi.createPolicyConfiguration({
+        ...values,
+        rules: values.rules ?? [],
+      });
 
-    success("SLA policy created successfully.");
+      success("SLA policy created successfully.");
 
-    navigate(SLA_ROUTES.policyDetail(policy.id), { replace: true });
+      navigate(SLA_ROUTES.policyDetail(policy.id), { replace: true });
+    } catch (requestError) {
+      notifyError(
+        getSlaErrorMessage(requestError, "Unable to create SLA policy."),
+      );
+    }
   };
 
   return (

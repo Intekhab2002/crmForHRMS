@@ -43,6 +43,51 @@ LEFT JOIN sla_calendars c ON c.id=p.calendar_id
 
 const ex = (tx) => getQueryExecutor(tx);
 
+/** Builds an ILIKE "contains" pattern with LIKE wildcards escaped. */
+const containsPattern = (value) =>
+  `%${String(value).replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
+
+/**
+ * Builds a WHERE clause for code/name search and the is_active filter, used
+ * by every paginated SLA list query.
+ */
+function buildListFilter({ search = null, isActive = null }, alias = "") {
+  const prefix = alias ? `${alias}.` : "";
+  const where = [];
+  const params = [];
+
+  if (search) {
+    params.push(containsPattern(search));
+    where.push(
+      `(${prefix}code ILIKE $${params.length} OR ${prefix}name ILIKE $${params.length})`,
+    );
+  }
+
+  if (typeof isActive === "boolean") {
+    params.push(isActive);
+    where.push(`${prefix}is_active=$${params.length}`);
+  }
+
+  return {
+    clause: where.length ? `WHERE ${where.join(" AND ")}` : "",
+    params,
+  };
+}
+
+async function paginate({ countSql, rowsSql, params, page, limit }, tx) {
+  const executor = ex(tx);
+  const offsetIndex = params.length + 2;
+  const [count, rows] = await Promise.all([
+    executor.query(countSql, params),
+    executor.query(
+      `${rowsSql} LIMIT $${params.length + 1} OFFSET $${offsetIndex}`,
+      [...params, limit, (page - 1) * limit],
+    ),
+  ]);
+
+  return { rows: rows.rows, total: Number(count.rows[0]?.total ?? 0) };
+}
+
 async function onePolicy(id, tx = null) {
   const r = await ex(tx).query(`${POLICY_SELECT} WHERE p.id=$1 LIMIT 1`, [id]);
   return r.rows[0] ?? null;
@@ -51,40 +96,85 @@ async function listPolicies(
   { page = 1, limit = 20, search = null, isActive = null } = {},
   tx = null,
 ) {
-  const where = [],
-    params = [];
-  let i = 1;
-  if (search) {
-    where.push(`(p.code ILIKE $${i} OR p.name ILIKE $${i})`);
-    params.push(`%${search}%`);
-    i++;
-  }
-  if (typeof isActive === "boolean") {
-    where.push(`p.is_active=$${i}`);
-    params.push(isActive);
-    i++;
-  }
-  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const count = await ex(tx).query(
-    `SELECT COUNT(*)::bigint total FROM sla_policies p ${clause}`,
-    params,
+  const { clause, params } = buildListFilter({ search, isActive }, "p");
+
+  return paginate(
+    {
+      countSql: `SELECT COUNT(*)::bigint total FROM sla_policies p ${clause}`,
+      rowsSql: `${POLICY_SELECT} ${clause} ORDER BY p.priority DESC,p.effective_from DESC,p.name`,
+      params,
+      page,
+      limit,
+    },
+    tx,
   );
-  params.push(limit, (page - 1) * limit);
-  const rows = await ex(tx).query(
-    `${POLICY_SELECT} ${clause} ORDER BY p.priority DESC,p.effective_from DESC,p.name LIMIT $${i} OFFSET $${i + 1}`,
-    params,
-  );
-  return { rows: rows.rows, total: Number(count.rows[0]?.total ?? 0) };
 }
+
+const APPLICABLE_POLICY_FILTER = `
+ p.is_active=TRUE AND c.is_active=TRUE
+ AND p.effective_from <= $3
+ AND (p.effective_to IS NULL OR p.effective_to > $3)`;
+
+const APPLICABLE_POLICY_ORDER =
+  "ORDER BY p.priority DESC,p.effective_from DESC,p.created_at DESC LIMIT 1";
+
 async function applicablePolicy(field, value, at, tx = null) {
+  return applicablePolicyForValues([{ field, value }], at, tx);
+}
+
+/**
+ * Resolves the highest-precedence active policy for any of the supplied
+ * (trigger field, trigger value) pairs in a single query.
+ */
+async function applicablePolicyForValues(pairs, at, tx = null) {
+  const valid = (pairs ?? []).filter((pair) => pair?.field && pair?.value);
+
+  if (!valid.length) {
+    return null;
+  }
+
   const r = await ex(tx).query(
     `${POLICY_SELECT}
- WHERE p.is_active=TRUE AND c.is_active=TRUE
- AND p.trigger_field_key=$1 AND p.trigger_value_key=$2
- AND p.effective_from<= $3
- AND (p.effective_to IS NULL OR p.effective_to>$3)
- ORDER BY p.priority DESC,p.effective_from DESC,p.created_at DESC LIMIT 1`,
-    [field, value, at],
+ JOIN unnest($1::text[], $2::text[]) AS candidate(field_key, value_key)
+   ON candidate.field_key = p.trigger_field_key
+  AND candidate.value_key = p.trigger_value_key
+ WHERE ${APPLICABLE_POLICY_FILTER}
+ ${APPLICABLE_POLICY_ORDER}`,
+    [valid.map((pair) => pair.field), valid.map((pair) => pair.value), at],
+  );
+  return r.rows[0] ?? null;
+}
+
+/**
+ * Serializes policy writes for one trigger so the overlap check below cannot
+ * race with a concurrent create/update.
+ */
+async function lockPolicyTrigger(field, value, tx) {
+  await ex(tx).query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+    `sla_policy:${field}:${value}`,
+  ]);
+}
+
+/**
+ * Finds another active policy with the same trigger and priority whose
+ * effective window overlaps [effectiveFrom, effectiveTo).
+ */
+async function findOverlappingPolicy(
+  { excludeId = null, field, value, priority, effectiveFrom, effectiveTo },
+  tx = null,
+) {
+  const r = await ex(tx).query(
+    `SELECT id, code, name
+       FROM sla_policies
+      WHERE is_active = TRUE
+        AND trigger_field_key = $1
+        AND trigger_value_key = $2
+        AND priority = $3
+        AND ($4::uuid IS NULL OR id <> $4::uuid)
+        AND tstzrange(effective_from, effective_to, '[)')
+            && tstzrange(COALESCE($5::timestamptz, CURRENT_TIMESTAMP), $6::timestamptz, '[)')
+      LIMIT 1`,
+    [field, value, priority, excludeId, effectiveFrom ?? null, effectiveTo ?? null],
   );
   return r.rows[0] ?? null;
 }
@@ -154,30 +244,18 @@ async function listCalendars(
   { page = 1, limit = 20, search = null, isActive = null } = {},
   tx = null,
 ) {
-  const where = [],
-    params = [];
-  let i = 1;
-  if (search) {
-    where.push(`(code ILIKE $${i} OR name ILIKE $${i})`);
-    params.push(`%${search}%`);
-    i++;
-  }
-  if (typeof isActive === "boolean") {
-    where.push(`is_active=$${i}`);
-    params.push(isActive);
-    i++;
-  }
-  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const count = await ex(tx).query(
-    `SELECT COUNT(*)::bigint total FROM sla_calendars ${clause}`,
-    params,
+  const { clause, params } = buildListFilter({ search, isActive });
+
+  return paginate(
+    {
+      countSql: `SELECT COUNT(*)::bigint total FROM sla_calendars ${clause}`,
+      rowsSql: `${CALENDAR_SELECT} ${clause} ORDER BY name`,
+      params,
+      page,
+      limit,
+    },
+    tx,
   );
-  params.push(limit, (page - 1) * limit);
-  const rows = await ex(tx).query(
-    `${CALENDAR_SELECT} ${clause} ORDER BY name LIMIT $${i} OFFSET $${i + 1}`,
-    params,
-  );
-  return { rows: rows.rows, total: Number(count.rows[0]?.total ?? 0) };
 }
 async function createCalendar(d, tx = null) {
   const r = await ex(tx).query(
@@ -252,17 +330,34 @@ async function listHolidays(calendarId, { year = null } = {}, tx = null) {
 }
 async function oneHoliday(id, tx = null) {
   const r = await ex(tx).query(
-    `SELECT * FROM sla_calendar_holidays WHERE id=$1 LIMIT 1`,
+    `SELECT id, calendar_id, holiday_date::text AS holiday_date, name,
+            is_active, created_at, updated_at
+       FROM sla_calendar_holidays
+      WHERE id=$1
+      LIMIT 1`,
     [id],
   );
   return r.rows[0] ?? null;
 }
+
+/**
+ * Creates a holiday. A previously removed (inactive) holiday on the same
+ * date is reactivated instead of violating the (calendar, date) unique key.
+ * Returns null when an active holiday already exists for that date.
+ */
 async function createHoliday(d, tx = null) {
   const r = await ex(tx).query(
-    `INSERT INTO sla_calendar_holidays(calendar_id,holiday_date,name,is_active) VALUES($1,$2,$3,$4) RETURNING id`,
+    `INSERT INTO sla_calendar_holidays(calendar_id,holiday_date,name,is_active)
+     VALUES($1,$2::date,$3,$4)
+     ON CONFLICT (calendar_id, holiday_date)
+     DO UPDATE SET name = EXCLUDED.name,
+                   is_active = EXCLUDED.is_active,
+                   updated_at = CURRENT_TIMESTAMP
+     WHERE sla_calendar_holidays.is_active = FALSE
+     RETURNING id`,
     [d.calendarId, d.holidayDate, d.name, d.isActive ?? true],
   );
-  return oneHoliday(r.rows[0].id, tx);
+  return r.rows[0] ? oneHoliday(r.rows[0].id, tx) : null;
 }
 async function updateHoliday(id, d, tx = null) {
   const r = await ex(tx).query(
@@ -271,61 +366,40 @@ async function updateHoliday(id, d, tx = null) {
   );
   return r.rows[0] ? oneHoliday(id, tx) : null;
 }
+/**
+ * Upserts holidays for one calendar in a single statement. Existing dates
+ * (active or inactive) are renamed and reactivated.
+ */
 async function importHolidays(calendarId, rows, tx = null) {
-  const executor = ex(tx);
-
-  let created = 0;
-  let updated = 0;
-
-  for (const row of rows) {
-    const existing = await executor.query(
-      `
-        SELECT id
-        FROM sla_calendar_holidays
-        WHERE calendar_id = $1
-          AND holiday_date = $2::date
-        LIMIT 1
-      `,
-      [calendarId, row.holidayDate],
-    );
-
-    if (existing.rows[0]) {
-      await executor.query(
-        `
-          UPDATE sla_calendar_holidays
-          SET
-            name = $3,
-            is_active = TRUE,
-            updated_at = CURRENT_TIMESTAMP
-          WHERE id = $1
-            AND calendar_id = $2
-        `,
-        [existing.rows[0].id, calendarId, row.name],
-      );
-
-      updated += 1;
-    } else {
-      await executor.query(
-        `
-          INSERT INTO sla_calendar_holidays (
-            calendar_id,
-            holiday_date,
-            name,
-            is_active
-          )
-          VALUES ($1, $2::date, $3, TRUE)
-        `,
-        [calendarId, row.holidayDate, row.name],
-      );
-
-      created += 1;
-    }
+  if (!rows.length) {
+    return { created: 0, updated: 0, total: 0 };
   }
+
+  const r = await ex(tx).query(
+    `
+      INSERT INTO sla_calendar_holidays (calendar_id, holiday_date, name, is_active)
+      SELECT $1, item.holiday_date, item.name, TRUE
+        FROM unnest($2::date[], $3::text[]) AS item(holiday_date, name)
+      ON CONFLICT (calendar_id, holiday_date)
+      DO UPDATE SET
+        name = EXCLUDED.name,
+        is_active = TRUE,
+        updated_at = CURRENT_TIMESTAMP
+      RETURNING (xmax = 0) AS inserted
+    `,
+    [
+      calendarId,
+      rows.map((row) => row.holidayDate),
+      rows.map((row) => row.name),
+    ],
+  );
+
+  const created = r.rows.filter((row) => row.inserted).length;
 
   return {
     created,
-    updated,
-    total: created + updated,
+    updated: r.rows.length - created,
+    total: r.rows.length,
   };
 }
 async function oneTicket(id, tx = null) {
@@ -427,7 +501,7 @@ async function archiveTicketSlaRun(ticketSlaId, tx = null) {
       )
       VALUES (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
-        $11,$12,$13,$14,$15,$16,$17,$18,$19
+        $11,$12,$13,$14,$15,$16,$17,$18,$19,$20
       )
       ON CONFLICT (ticket_id, run_number)
       DO UPDATE SET
@@ -651,16 +725,22 @@ async function createSegment(d, tx = null) {
   return result.rows[0];
 }
 
+/**
+ * Closes the open segment of a run.
+ *
+ * @param {object} options
+ * @param {string} options.ticketSlaId
+ * @param {number} options.runNumber
+ * @param {Date} options.endedAt
+ * @param {number} options.consumedSeconds Business seconds consumed by the segment.
+ * @param {string} options.status
+ * @param {string|null} [options.endReason]
+ */
 async function closeSegment(
-  id,
-  runNumber,
-  endedAt,
-  consumed,
-  status,
+  { ticketSlaId, runNumber, endedAt, consumedSeconds, status, endReason = null },
   tx = null,
-  endReason = null,
-  consumedBusinessSeconds = null,
 ) {
+  const seconds = Math.max(0, Math.floor(Number(consumedSeconds) || 0));
   const r = await ex(tx).query(
     `UPDATE ticket_sla_segments
 SET
@@ -680,13 +760,13 @@ WHERE id=(
 )
 RETURNING *`,
     [
-      id,
+      ticketSlaId,
       runNumber,
       endedAt,
-      consumed,
+      Math.floor(seconds / 60),
       status,
       endReason,
-      consumedBusinessSeconds ?? Number(consumed ?? 0) * 60,
+      seconds,
     ],
   );
   return r.rows[0] ?? null;
@@ -791,7 +871,17 @@ async function oneOpenSegmentForRun(ticketSlaId, runNumber, tx = null) {
   return r.rows[0] ?? null;
 }
 
-async function activeBreachEpisode(ticketSlaId, runNumber, tx = null) {
+/**
+ * Returns the open breach episode of a run. By default the row is locked only
+ * inside a transaction (write path); read-only callers pass
+ * `forUpdate: false` and never take row locks.
+ */
+async function activeBreachEpisode(
+  ticketSlaId,
+  runNumber,
+  tx = null,
+  { forUpdate = Boolean(tx) } = {},
+) {
   const result = await ex(tx).query(
     `
       SELECT *
@@ -800,7 +890,7 @@ async function activeBreachEpisode(ticketSlaId, runNumber, tx = null) {
         AND run_number = $2
         AND cleared_at IS NULL
       LIMIT 1
-      FOR UPDATE
+      ${forUpdate ? "FOR UPDATE" : ""}
     `,
     [ticketSlaId, runNumber],
   );
@@ -933,6 +1023,9 @@ export default Object.freeze({
   onePolicy,
   listPolicies,
   applicablePolicy,
+  applicablePolicyForValues,
+  lockPolicyTrigger,
+  findOverlappingPolicy,
   createPolicy,
   updatePolicy,
   setPolicyActive,

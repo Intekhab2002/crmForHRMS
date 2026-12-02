@@ -1,17 +1,9 @@
-import localStorage from "./localReportStorage.js";
+import localReportStorage from "./localReportStorage.js";
 
-export const storage = Object.freeze({
-  async write(input) {
-    return localStorage.writeLocalArtifact(input);
-  },
-
-  async read(storageKey) {
-    return localStorage.readLocalArtifact(storageKey);
-  },
-
-  async remove(storageKey) {
-    return localStorage.removeLocalArtifact(storageKey);
-  },
-});
+/**
+ * Report artifact storage port: write, read, open (streaming), remove.
+ * Swap the implementation here (e.g. S3) without touching the service.
+ */
+export const storage = localReportStorage;
 
 export default storage;

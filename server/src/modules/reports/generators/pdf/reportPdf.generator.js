@@ -16,6 +16,8 @@ import { renderAuditEvidence } from "./sections/auditEvidence.section.js";
 import { renderAppendix } from "./sections/appendix.section.js";
 import { PDF_COLORS } from "./reportPdf.styles.js";
 import { renderSlaTicketDetails } from "./sections/slaTicketDetails.section.js";
+import { REPORT_CODE } from "../../reports.constants.js";
+
 const PDF_MARGINS = Object.freeze({
   top: 55,
   right: 42,
@@ -122,7 +124,8 @@ export async function generateReportPdf(data) {
       resolve(Buffer.concat(chunks));
     });
 
-    if (data.documentControl.reportType === "SLA Ticket Details") {
+    // Dispatch on the stable report code, not the display name.
+    if (data.documentControl.reportCode === REPORT_CODE.SLA_TICKET_DETAILS) {
       renderSlaTicketDetails(doc, data);
     } else {
       renderCover(doc, data);

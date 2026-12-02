@@ -4,6 +4,7 @@ import {
   addRows,
   formatDateColumns,
 } from "./_sheet.utils.js";
+import { segmentLabelsById } from "../../../utils/segments.js";
 
 export function buildSegmentsSheet(workbook, data) {
   const sheet = setupSheet(workbook, "06 SLA Segments", [
@@ -28,18 +29,13 @@ export function buildSegmentsSheet(workbook, data) {
     ]),
   );
 
-  // Assign a readable sequence within each ticket + SLA run.
-  // fetchSegments() already orders segments by ticket, run, and start time.
-  const segmentNumbers = new Map();
+  // Readable sequence within each ticket + SLA run (shared with the Breach
+  // Episodes sheet and the PDF appendix).
+  const segmentLabels = segmentLabelsById(data.segments);
 
   const rows = (data.segments || []).map((segment) => {
-    const runKey = `${segment.ticket_id}:${segment.run_number}`;
-    const segmentNumber = (segmentNumbers.get(runKey) || 0) + 1;
-
-    segmentNumbers.set(runKey, segmentNumber);
-
     return {
-      segmentNumber: `Segment ${segmentNumber}`,
+      segmentNumber: segmentLabels.get(String(segment.segment_id)),
       ticketNumber: ticketNumberById.get(segment.ticket_id) || "Unknown",
       runNumber: segment.run_number,
       startedAt: segment.started_at

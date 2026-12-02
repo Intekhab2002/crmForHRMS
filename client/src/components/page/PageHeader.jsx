@@ -10,7 +10,7 @@ export default function PageHeader({ title, description, actions = null }) {
       alignItems={{ xs: "flex-start", md: "center" }}
     >
       <Stack spacing={0.5}>
-        <Typography variant="h4" fontWeight={800}>
+        <Typography variant="h4" component="h1" fontWeight={800}>
           {title}
         </Typography>
         {description ? (

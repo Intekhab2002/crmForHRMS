@@ -1,33 +1,108 @@
 import AppError from "../../helpers/AppError.js";
 import repository from "./sla.repository.js";
 import { SLA_ERROR_CODES } from "./sla.constants.js";
+import { parseTimeOfDay } from "./businessCalendar.service.js";
 
-function assertTimezone(value){
-    try{new Intl.DateTimeFormat("en-US",{timeZone:value}).format();}catch{
-        throw AppError.validation("Invalid IANA timezone.");
+function assertTimezone(value) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format();
+  } catch {
+    throw AppError.validation("Invalid IANA timezone.");
+  }
+}
+
+function toMinutes(value, label) {
+  try {
+    return parseTimeOfDay(value, label);
+  } catch (error) {
+    throw AppError.validation(error.message);
+  }
+}
+
+/** Validates the working window and business hours of a calendar. */
+function validateWindow({ workdayStartTime, workdayEndTime, businessHoursPerDay }) {
+  const available =
+    (toMinutes(workdayEndTime, "Workday end time") -
+      toMinutes(workdayStartTime, "Workday start time")) /
+    60;
+
+  if (available <= 0) {
+    throw AppError.validation(
+      "Workday end time must be later than start time.",
+    );
+  }
+
+  if (Number(businessHoursPerDay) > available) {
+    throw AppError.validation(
+      "Business hours per day cannot exceed the configured workday window.",
+    );
+  }
+}
+
+/** Converts a stored calendar row into the camelCase input shape. */
+function toCalendarInput(row) {
+  return {
+    timezone: row.timezone,
+    businessHoursPerDay: Number(row.business_hours_per_day),
+    workdayStartTime: String(row.workday_start_time).slice(0, 5),
+    workdayEndTime: String(row.workday_end_time).slice(0, 5),
+  };
+}
+
+function validateCalendar(input) {
+  assertTimezone(input.timezone);
+  validateWindow(input);
+}
+
+async function requireCalendar(id, tx = null) {
+  const item = await repository.oneCalendar(id, tx);
+  if (!item)
+    throw AppError.notFound("SLA calendar not found.", {
+      code: SLA_ERROR_CODES.CALENDAR_NOT_FOUND,
+    });
+  return item;
+}
+
+async function list(options = {}) {
+  return repository.listCalendars(options);
+}
+
+async function getById(id) {
+  return requireCalendar(id);
+}
+
+async function create(data, tx = null) {
+  validateCalendar(data);
+  return repository.createCalendar(data, tx);
+}
+
+async function update(id, data, tx = null) {
+  const current = await requireCalendar(id, tx);
+
+  // Validate the values that will be stored: submitted fields override the
+  // current row.
+  const merged = { ...toCalendarInput(current) };
+
+  for (const key of Object.keys(merged)) {
+    if (data[key] !== undefined) {
+      merged[key] = data[key];
     }
+  }
+
+  validateCalendar(merged);
+  return repository.updateCalendar(id, data, tx);
 }
-function validateWindow(start,end,hours){
-    const [sh,sm]=start.split(":").map(Number),[eh,em]=end.split(":").map(Number);
-    const available=(eh*60+em-sh*60-sm)/60;
-    if(available<=0)throw AppError.validation("Workday end time must be later than start time.");
-    if(Number(hours)>available)throw AppError.validation("Business hours per day cannot exceed the configured workday window.");
+
+async function setActive(id, active, tx = null) {
+  await requireCalendar(id, tx);
+  return repository.setCalendarActive(id, active, tx);
 }
-async function requireCalendar(id,tx=null){
-    const item=await repository.oneCalendar(id,tx);
-    if(!item)throw AppError.notFound("SLA calendar not found.",{code:SLA_ERROR_CODES.CALENDAR_NOT_FOUND});
-    return item;
-}
-async function list(o={}){return repository.listCalendars(o);}
-async function getById(id){return requireCalendar(id);}
-async function create(d,tx=null){
-    assertTimezone(d.timezone);validateWindow(d.workdayStartTime,d.workdayEndTime,d.businessHoursPerDay);
-    return repository.createCalendar(d,tx);
-}
-async function update(id,d,tx=null){
-    const current=await requireCalendar(id,tx),merged={...current,...d};
-    assertTimezone(merged.timezone);validateWindow(String(merged.workday_start_time??merged.workdayStartTime).slice(0,5),String(merged.workday_end_time??merged.workdayEndTime).slice(0,5),merged.business_hours_per_day??merged.businessHoursPerDay);
-    return repository.updateCalendar(id,d,tx);
-}
-async function setActive(id,active,tx=null){await requireCalendar(id,tx);return repository.setCalendarActive(id,active,tx);}
-export default Object.freeze({list,getById,requireCalendar,create,update,setActive});
+
+export default Object.freeze({
+  list,
+  getById,
+  requireCalendar,
+  create,
+  update,
+  setActive,
+});

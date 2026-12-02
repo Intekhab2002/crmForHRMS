@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   Button,
@@ -10,7 +17,6 @@ import {
   Select,
   Stack,
   TextField,
-  Typography,
 } from "@mui/material";
 
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
@@ -33,19 +39,34 @@ import { userService } from "../services/user.service";
 
 import { roleService } from "../../roles/services/role.service";
 
-import UserFormDialog from "../components/UserFormDialog";
+// Loaded on first open so Formik and the form fields are not part of the
+// initial page bundle.
+const UserFormDialog = lazy(() => import("../components/UserFormDialog"));
 import UserTable from "../components/UserTable";
 import { useNotification } from "../../../components/feedback/useNotification";
 import ConfirmationDialog from "../../../components/feedback/ConfirmationDialog";
+import PageHeader from "../../../components/page/PageHeader";
+import {
+  EMPTY_PAGINATION,
+  getListRows,
+  getPaginationMeta,
+} from "../../../utils/pagination";
 
 const DEFAULT_PAGE_SIZE = 20;
 
-const EMPTY_PAGINATION = Object.freeze({
-  page: 1,
-  limit: DEFAULT_PAGE_SIZE,
-  total: 0,
-  totalPages: 0,
-});
+// Card that fills the remaining page height so the grid can grow with it.
+const FILL_CARD_SX = {
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+};
+const FILL_CONTENT_SX = {
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+};
 
 function getErrorMessage(error) {
   return (
@@ -65,17 +86,20 @@ async function fetchUsers({ paginationModel, search, status, roleCode }) {
     roleCode: roleCode || undefined,
   });
 
-  const data = Array.isArray(response?.data) ? response.data : [];
-
-  // Developer accounts must not appear as ordinary user-management rows.
-  const visibleUsers = data.filter((user) => !isDeveloper(user));
+  // The server already excludes Developer accounts from both the rows and
+  // the total; the filter below is a defensive guard only.
+  const visibleUsers = getListRows(response).filter(
+    (user) => !isDeveloper(user),
+  );
 
   return {
     users: visibleUsers.map((user) => ({
       ...user,
       role: user.role ?? getPrimaryRoleObject(user),
     })),
-    pagination: response?.pagination ?? EMPTY_PAGINATION,
+    pagination: getPaginationMeta(response, {
+      limit: paginationModel.pageSize,
+    }),
   };
 }
 
@@ -121,6 +145,10 @@ export default function UserManagementPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
 
   const [editingUser, setEditingUser] = useState(null);
+
+  // Mount the (lazy) form dialog only after it is first opened, then keep it
+  // mounted so its open/close transitions behave as before.
+  const [formRequested, setFormRequested] = useState(false);
 
   const [searchInput, setSearchInput] = useState("");
 
@@ -245,13 +273,6 @@ export default function UserManagementPage() {
     setSearch(searchInput.trim());
   };
 
-  const handleSearchKeyDown = (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      handleSearch();
-    }
-  };
-
   const handleStatusFilter = (event) => {
     setLoading(true);
     setStatus(event.target.value);
@@ -287,6 +308,7 @@ export default function UserManagementPage() {
 
   const handleOpenCreate = () => {
     setEditingUser(null);
+    setFormRequested(true);
     setDialogOpen(true);
   };
 
@@ -304,6 +326,7 @@ export default function UserManagementPage() {
     }
 
     setEditingUser(user);
+    setFormRequested(true);
     setDialogOpen(true);
   };
 
@@ -428,49 +451,42 @@ export default function UserManagementPage() {
   const hasFilters = Boolean(search) || Boolean(status) || Boolean(roleCode);
 
   return (
-    <Stack spacing={3}>
-      <Stack
-        direction={{
-          xs: "column",
-          sm: "row",
-        }}
-        justifyContent="space-between"
-        alignItems={{
-          sm: "center",
-        }}
-        spacing={2}
-      >
-        <Stack spacing={0.5}>
-          <Typography variant="h4" fontWeight={800}>
-            User Management
-          </Typography>
+    <Stack spacing={3} sx={{ flex: 1, minHeight: 0 }}>
+      <PageHeader
+        title="User Management"
+        description="Manage application users, status and role assignment."
+        actions={
+          canCreate ? (
+            <Button
+              variant="contained"
+              startIcon={<AddOutlinedIcon />}
+              onClick={handleOpenCreate}
+              disabled={rolesLoading || roleOptions.length === 0}
+              sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+            >
+              Create user
+            </Button>
+          ) : null
+        }
+      />
 
-          <Typography color="text.secondary">
-            Manage application users, status and role assignment.
-          </Typography>
-        </Stack>
-
-        {canCreate ? (
-          <Button
-            variant="contained"
-            startIcon={<AddOutlinedIcon />}
-            onClick={handleOpenCreate}
-            disabled={rolesLoading || roleOptions.length === 0}
-          >
-            Create user
-          </Button>
-        ) : null}
-      </Stack>
-
-      <Card>
-        <CardContent>
-          <Stack spacing={2}>
+      <Card sx={FILL_CARD_SX}>
+        <CardContent sx={FILL_CONTENT_SX}>
+          <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
             <Stack
+              component="form"
+              role="search"
+              aria-label="Filter users"
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSearch();
+              }}
               direction={{
                 xs: "column",
                 md: "row",
               }}
               spacing={1.5}
+              alignItems={{ md: "center" }}
             >
               <TextField
                 fullWidth
@@ -479,10 +495,9 @@ export default function UserManagementPage() {
                 placeholder="Username, email or name"
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
-                onKeyDown={handleSearchKeyDown}
               />
 
-              <Button variant="outlined" onClick={handleSearch}>
+              <Button type="submit" variant="outlined" sx={{ flexShrink: 0 }}>
                 Search
               </Button>
 
@@ -490,11 +505,14 @@ export default function UserManagementPage() {
                 size="small"
                 sx={{
                   minWidth: 160,
+                  flexShrink: 0,
                 }}
               >
-                <InputLabel>Status</InputLabel>
+                <InputLabel id="user-status-filter-label">Status</InputLabel>
 
                 <Select
+                  labelId="user-status-filter-label"
+                  id="user-status-filter"
                   label="Status"
                   value={status}
                   onChange={handleStatusFilter}
@@ -517,11 +535,14 @@ export default function UserManagementPage() {
                 size="small"
                 sx={{
                   minWidth: 180,
+                  flexShrink: 0,
                 }}
               >
-                <InputLabel>Role</InputLabel>
+                <InputLabel id="user-role-filter-label">Role</InputLabel>
 
                 <Select
+                  labelId="user-role-filter-label"
+                  id="user-role-filter"
                   label="Role"
                   value={roleCode}
                   onChange={handleRoleFilter}
@@ -543,6 +564,7 @@ export default function UserManagementPage() {
                 startIcon={<RestartAltOutlinedIcon />}
                 disabled={!hasFilters && !searchInput}
                 onClick={handleResetFilters}
+                sx={{ flexShrink: 0 }}
               >
                 Reset
               </Button>
@@ -568,18 +590,20 @@ export default function UserManagementPage() {
         </CardContent>
       </Card>
 
-      {canCreate || canUpdate ? (
-        <UserFormDialog
-          open={dialogOpen}
-          onClose={() => {
-            setDialogOpen(false);
-            setEditingUser(null);
-          }}
-          onSubmit={handleSave}
-          roleOptions={roleOptions}
-          user={editingUser}
-          canEdit={editingUser ? canUpdate : canCreate}
-        />
+      {(canCreate || canUpdate) && formRequested ? (
+        <Suspense fallback={null}>
+          <UserFormDialog
+            open={dialogOpen}
+            onClose={() => {
+              setDialogOpen(false);
+              setEditingUser(null);
+            }}
+            onSubmit={handleSave}
+            roleOptions={roleOptions}
+            user={editingUser}
+            canEdit={editingUser ? canUpdate : canCreate}
+          />
+        </Suspense>
       ) : null}
 
       <ConfirmationDialog

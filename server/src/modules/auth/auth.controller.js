@@ -112,8 +112,6 @@ async function login(req, res, next) {
       userAgent: getUserAgent(req),
     });
 
-    console.log("LOGIN_TRACE_08_CONTROLLER_RECEIVED_RESULT");
-
     if (
       !authenticationResult ||
       typeof authenticationResult !== "object"
@@ -122,8 +120,6 @@ async function login(req, res, next) {
         "Authentication service returned an invalid result.",
       );
     }
-
-    console.log("LOGIN_TRACE_09_RESPONSE_HELPER_ENTERING");
 
     const response = ApiResponse.success(
       res,

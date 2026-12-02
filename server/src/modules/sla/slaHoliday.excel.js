@@ -8,11 +8,13 @@ function normalizeHeader(value) {
 }
 
 function parseExcelDate(value) {
+  // ExcelJS returns date cells as UTC midnight. Read the UTC parts so the
+  // calendar date does not shift on servers west of UTC.
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return {
-      year: value.getFullYear(),
-      month: value.getMonth() + 1,
-      day: value.getDate(),
+      year: value.getUTCFullYear(),
+      month: value.getUTCMonth() + 1,
+      day: value.getUTCDate(),
     };
   }
 
@@ -29,7 +31,7 @@ function parseExcelDate(value) {
     }
   }
 
-  const raw = String(value ?? "").trim();
+  const raw = String(cellValue(value) ?? "").trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
 
   if (!match) {
@@ -59,8 +61,36 @@ function toIsoDate(parts) {
   ).padStart(2, "0")}`;
 }
 
+/**
+ * Unwraps ExcelJS rich-text, formula and hyperlink cell objects into their
+ * displayed value.
+ */
+function cellValue(value) {
+  if (value === null || value === undefined || value instanceof Date) {
+    return value;
+  }
+
+  if (typeof value !== "object") {
+    return value;
+  }
+
+  if (Array.isArray(value.richText)) {
+    return value.richText.map((part) => part.text ?? "").join("");
+  }
+
+  if (Object.hasOwn(value, "result")) {
+    return cellValue(value.result);
+  }
+
+  if (Object.hasOwn(value, "text")) {
+    return cellValue(value.text);
+  }
+
+  return null;
+}
+
 function rowValue(row, columnNumber) {
-  return row.getCell(columnNumber).value;
+  return cellValue(row.getCell(columnNumber).value);
 }
 
 export async function createHolidayTemplate(year) {
@@ -137,7 +167,7 @@ export async function parseHolidayWorkbook(buffer, expectedYear) {
   const headerMap = new Map();
 
   sheet.getRow(1).eachCell((cell, columnNumber) => {
-    headerMap.set(normalizeHeader(cell.value), columnNumber);
+    headerMap.set(normalizeHeader(cellValue(cell.value)), columnNumber);
   });
 
   const dateColumn = headerMap.get(normalizeHeader(REQUIRED_HEADERS[0]));

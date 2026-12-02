@@ -93,7 +93,7 @@ const SYSTEM_ROLES = Object.freeze([
     code: "superadmin",
     name: "Super Administrator",
     description:
-      "Protected application administrator role managed by the Developer.",
+      "Protected application administrator role.",
   }),
 ]);
 
@@ -618,6 +618,15 @@ const SYSTEM_PERMISSIONS = Object.freeze([
     description: "Download finalized report artifacts.",
     resource: "reports",
     action: "download",
+  }),
+
+  Object.freeze({
+    code: "reports:delete",
+    name: "Delete Reports",
+    description:
+      "Permanently delete generated reports and their PDF and Excel files.",
+    resource: "reports",
+    action: "delete",
   }),
 
   // -------------------------------------------------------------------------

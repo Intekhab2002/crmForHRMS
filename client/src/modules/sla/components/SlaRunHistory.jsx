@@ -10,24 +10,32 @@ import {
 } from "@mui/material";
 import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
 import SlaStatusBadge from "./SlaStatusBadge";
-import { formatDateTime, formatDurationMinutes } from "../utils/slaFormatters";
-
-const END_REASONS = {
-  TICKET_CLOSED: "Ticket closed",
-  TICKET_REOPENED: "Ticket reopened",
-  TRIGGER_CHANGED: "SLA trigger no longer matches",
-  SEVERITY_CHANGED: "Duration rule changed",
-  NO_VALID_RULE: "No matching SLA duration rule",
-  POLICY_CHANGED: "SLA policy changed",
-  SLA_BREACHED: "Resolution target exceeded",
-};
+import SlaDetailItem from "./SlaDetailItem";
+import { SLA_END_REASON_LABELS } from "../config/sla.config";
+import {
+  formatClock,
+  formatDateTime,
+  formatDurationMinutes,
+} from "../utils/slaFormatters";
 
 function formatReason(reason) {
   if (!reason) return "Not recorded";
-  return END_REASONS[reason] ?? String(reason)
-    .toLowerCase()
-    .replaceAll("_", " ")
-    .replace(/^./, (letter) => letter.toUpperCase());
+  return (
+    SLA_END_REASON_LABELS[reason] ??
+    String(reason)
+      .toLowerCase()
+      .replaceAll("_", " ")
+      .replace(/^./, (letter) => letter.toUpperCase())
+  );
+}
+
+/** Persisted consumption of a segment, in whole minutes. */
+function consumedMinutes(segment) {
+  const seconds = Number(segment.consumed_business_seconds);
+
+  return Number.isFinite(seconds)
+    ? Math.floor(seconds / 60)
+    : Number(segment.consumed_minutes ?? 0);
 }
 
 function groupSegments(segments = []) {
@@ -47,20 +55,7 @@ function groupSegments(segments = []) {
     .sort((a, b) => b.runNumber - a.runNumber);
 }
 
-function Detail({ label, value }) {
-  return (
-    <Box sx={{ minWidth: 0 }}>
-      <Typography variant="caption" color="text.secondary" display="block">
-        {label}
-      </Typography>
-      <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
-        {value ?? "—"}
-      </Typography>
-    </Box>
-  );
-}
-
-function SlaSegmentItem({ segment, index }) {
+function SlaSegmentItem({ segment, index, openSegmentSeconds }) {
   const inProgress = !segment.ended_at;
   return (
     <Box
@@ -90,29 +85,37 @@ function SlaSegmentItem({ segment, index }) {
             gap: 1.5,
           }}
         >
-          <Detail label="Started" value={formatDateTime(segment.started_at)} />
-          <Detail
+          <SlaDetailItem label="Started" value={formatDateTime(segment.started_at)} />
+          <SlaDetailItem
             label="Ended"
             value={segment.ended_at ? formatDateTime(segment.ended_at) : "In progress"}
           />
-          <Detail label="Trigger value" value={segment.trigger_value_key} />
-          <Detail label="Duration rule" value={segment.duration_value_key} />
-          <Detail
+          <SlaDetailItem label="Trigger value" value={segment.trigger_value_key} />
+          <SlaDetailItem label="Duration rule" value={segment.duration_value_key} />
+          <SlaDetailItem
             label="Resolution target"
             value={formatDurationMinutes(segment.target_minutes)}
           />
-          <Detail
+          <SlaDetailItem
             label="Business time consumed"
-            value={formatDurationMinutes(segment.consumed_minutes)}
+            value={
+              inProgress
+                ? openSegmentSeconds == null
+                  ? "In progress"
+                  : `${formatClock(openSegmentSeconds)} (in progress)`
+                : formatDurationMinutes(consumedMinutes(segment))
+            }
           />
         </Box>
-        <Detail
+        <SlaDetailItem
           label="Why this segment ended"
-          value={segment.end_reason
-            ? formatReason(segment.end_reason)
-            : inProgress
-              ? "This segment is currently active."
-              : "Not recorded"}
+          value={
+            segment.end_reason
+              ? formatReason(segment.end_reason)
+              : inProgress
+                ? "This segment is currently active."
+                : "Not recorded"
+          }
         />
       </Stack>
     </Box>
@@ -125,6 +128,7 @@ export default function SlaRunHistory({
   currentStatus,
   currentElapsedMinutes,
   currentTargetMinutes,
+  currentSegmentSeconds = null,
 }) {
   const runs = groupSegments(segments);
 
@@ -146,9 +150,16 @@ export default function SlaRunHistory({
           : (lastSegment?.target_minutes ?? runSegments[0]?.target_minutes);
         const consumed = isCurrent
           ? currentElapsedMinutes
-          : runSegments.reduce(
-              (total, segment) => total + Number(segment.consumed_minutes ?? 0),
-              0,
+          : Math.floor(
+              runSegments.reduce(
+                (total, segment) =>
+                  total +
+                  Number(
+                    segment.consumed_business_seconds ??
+                      Number(segment.consumed_minutes ?? 0) * 60,
+                  ),
+                0,
+              ) / 60,
             );
         const status = isCurrent ? currentStatus : (lastSegment?.status ?? "COMPLETED");
         const startedAt = runSegments[0]?.started_at;
@@ -197,6 +208,7 @@ export default function SlaRunHistory({
                     key={segment.id ?? `${runNumber}-${index}`}
                     segment={segment}
                     index={index}
+                    openSegmentSeconds={isCurrent ? currentSegmentSeconds : null}
                   />
                 ))}
               </Stack>

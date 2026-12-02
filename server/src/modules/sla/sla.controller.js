@@ -3,6 +3,9 @@ import service from "./sla.service.js";
 import repository from "./sla.repository.js";
 import { createHolidayTemplate } from "./slaHoliday.excel.js";
 
+const XLSX_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
 const pageMeta = (q, total) => {
   const totalPages = Math.ceil(total / q.limit);
   return {
@@ -15,307 +18,160 @@ const pageMeta = (q, total) => {
   };
 };
 
-async function policies(req, res, next) {
-  try {
-    const x = await service.policy.list(req.validatedQuery);
-    return ApiResponse.paginated(
-      res,
-      x.rows,
-      pageMeta(req.validatedQuery, x.total),
-      "SLA policies retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function policy(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.policy.getById(req.params.id),
-      "SLA policy retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function createPolicy(req, res, next) {
-  try {
-    return ApiResponse.created(
-      res,
-      await service.policy.create(req.body, req.auth.userId),
-      "SLA policy created successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function updatePolicy(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.policy.update(req.params.id, req.body, req.auth.userId),
-      "SLA policy updated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
+/**
+ * Builds an Express handler that runs `load(req)` and sends its result with
+ * the given ApiResponse method. Errors are forwarded to the error middleware.
+ */
+function respond(method, message, load) {
+  return async (req, res, next) => {
+    try {
+      return ApiResponse[method](res, await load(req), message);
+    } catch (error) {
+      return next(error);
+    }
+  };
 }
 
-async function createPolicyConfiguration(req, res, next) {
-  try {
-    return ApiResponse.created(
-      res,
-      await service.policy.createConfiguration(req.body, req.auth.userId),
-      "SLA policy configuration created successfully.",
-    );
-  } catch (error) {
-    next(error);
-  }
+/** Builds a paginated list handler. */
+function respondPaginated(message, load) {
+  return async (req, res, next) => {
+    try {
+      const result = await load(req);
+      return ApiResponse.paginated(
+        res,
+        result.rows,
+        pageMeta(req.validatedQuery, result.total),
+        message,
+      );
+    } catch (error) {
+      return next(error);
+    }
+  };
 }
 
-async function updatePolicyConfiguration(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.policy.updateConfiguration(
-        req.params.id,
-        req.body,
-        req.auth.userId,
-      ),
-      "SLA policy configuration updated successfully.",
-    );
-  } catch (error) {
-    next(error);
-  }
-}
+const policies = respondPaginated("SLA policies retrieved successfully.", (req) =>
+  service.policy.list(req.validatedQuery),
+);
 
-async function activatePolicy(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.policy.setActive(req.params.id, true, req.auth.userId),
-      "SLA policy activated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function deactivatePolicy(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.policy.setActive(req.params.id, false, req.auth.userId),
-      "SLA policy deactivated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function rules(req, res, next) {
-  try {
-    const { policyId } = req.params;
+const policy = respond("success", "SLA policy retrieved successfully.", (req) =>
+  service.policy.getById(req.params.id),
+);
 
-    await service.policy.requirePolicy(policyId);
+const createPolicy = respond("created", "SLA policy created successfully.", (req) =>
+  service.policy.create(req.body, req.auth.userId),
+);
 
-    return ApiResponse.success(
-      res,
-      await repository.listRules(policyId),
-      "SLA policy rules retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function createRule(req, res, next) {
-  try {
-    return ApiResponse.created(
-      res,
-      await service.createRule(req.params.policyId, req.body),
-      "SLA rule created successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function updateRule(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.updateRule(req.params.ruleId, req.body),
-      "SLA rule updated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function deleteRule(req, res, next) {
-  try {
-    return ApiResponse.deleted(
-      res,
-      await service.deleteRule(req.params.ruleId),
-      "SLA rule deactivated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function calendars(req, res, next) {
-  try {
-    const x = await service.calendar.list(req.validatedQuery);
-    return ApiResponse.paginated(
-      res,
-      x.rows,
-      pageMeta(req.validatedQuery, x.total),
-      "SLA calendars retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function calendar(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.calendar.getById(req.params.id),
-      "SLA calendar retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function createCalendar(req, res, next) {
-  try {
-    return ApiResponse.created(
-      res,
-      await service.calendar.create(req.body),
-      "SLA calendar created successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function updateCalendar(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.calendar.update(req.params.id, req.body),
-      "SLA calendar updated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function activateCalendar(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.calendar.setActive(req.params.id, true),
-      "SLA calendar activated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function deactivateCalendar(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.calendar.setActive(req.params.id, false),
-      "SLA calendar deactivated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function holidays(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.holiday.list(req.params.calendarId, req.validatedQuery),
-      "SLA holidays retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function createHoliday(req, res, next) {
-  try {
-    return ApiResponse.created(
-      res,
-      await service.holiday.create(req.params.calendarId, req.body),
-      "SLA holiday created successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function updateHoliday(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.holiday.update(req.params.holidayId, req.body),
-      "SLA holiday updated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function deleteHoliday(req, res, next) {
-  try {
-    return ApiResponse.deleted(
-      res,
-      await service.holiday.remove(req.params.holidayId),
-      "SLA holiday deactivated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function ticketSla(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.getTicketSla(req.params.ticketId),
-      "Ticket SLA retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function history(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.getHistory(req.params.ticketId),
-      "Ticket SLA history retrieved successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function recalc(req, res, next) {
-  try {
-    return ApiResponse.updated(
-      res,
-      await service.recalculate(req.params.ticketId),
-      "Ticket SLA recalculated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
-async function preview(req, res, next) {
-  try {
-    return ApiResponse.success(
-      res,
-      await service.preview(req.body),
-      "SLA preview calculated successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
+const updatePolicy = respond("updated", "SLA policy updated successfully.", (req) =>
+  service.policy.update(req.params.id, req.body, req.auth.userId),
+);
+
+const createPolicyConfiguration = respond(
+  "created",
+  "SLA policy configuration created successfully.",
+  (req) => service.policy.createConfiguration(req.body, req.auth.userId),
+);
+
+const updatePolicyConfiguration = respond(
+  "updated",
+  "SLA policy configuration updated successfully.",
+  (req) =>
+    service.policy.updateConfiguration(req.params.id, req.body, req.auth.userId),
+);
+
+const activatePolicy = respond("updated", "SLA policy activated successfully.", (req) =>
+  service.policy.setActive(req.params.id, true, req.auth.userId),
+);
+
+const deactivatePolicy = respond(
+  "updated",
+  "SLA policy deactivated successfully.",
+  (req) => service.policy.setActive(req.params.id, false, req.auth.userId),
+);
+
+const rules = respond("success", "SLA policy rules retrieved successfully.", async (req) => {
+  await service.policy.requirePolicy(req.params.policyId);
+  return repository.listRules(req.params.policyId);
+});
+
+const createRule = respond("created", "SLA rule created successfully.", (req) =>
+  service.createRule(req.params.policyId, req.body),
+);
+
+const updateRule = respond("updated", "SLA rule updated successfully.", (req) =>
+  service.updateRule(req.params.policyId, req.params.ruleId, req.body),
+);
+
+const deleteRule = respond("deleted", "SLA rule deactivated successfully.", (req) =>
+  service.deleteRule(req.params.policyId, req.params.ruleId),
+);
+
+const calendars = respondPaginated("SLA calendars retrieved successfully.", (req) =>
+  service.calendar.list(req.validatedQuery),
+);
+
+const calendar = respond("success", "SLA calendar retrieved successfully.", (req) =>
+  service.calendar.getById(req.params.id),
+);
+
+const createCalendar = respond("created", "SLA calendar created successfully.", (req) =>
+  service.calendar.create(req.body),
+);
+
+const updateCalendar = respond("updated", "SLA calendar updated successfully.", (req) =>
+  service.calendar.update(req.params.id, req.body),
+);
+
+const activateCalendar = respond(
+  "updated",
+  "SLA calendar activated successfully.",
+  (req) => service.calendar.setActive(req.params.id, true),
+);
+
+const deactivateCalendar = respond(
+  "updated",
+  "SLA calendar deactivated successfully.",
+  (req) => service.calendar.setActive(req.params.id, false),
+);
+
+const holidays = respond("success", "SLA holidays retrieved successfully.", (req) =>
+  service.holiday.list(req.params.calendarId, req.validatedQuery),
+);
+
+const createHoliday = respond("created", "SLA holiday created successfully.", (req) =>
+  service.holiday.create(req.params.calendarId, req.body),
+);
+
+const updateHoliday = respond("updated", "SLA holiday updated successfully.", (req) =>
+  service.holiday.update(req.params.calendarId, req.params.holidayId, req.body),
+);
+
+const deleteHoliday = respond("deleted", "SLA holiday deactivated successfully.", (req) =>
+  service.holiday.remove(req.params.calendarId, req.params.holidayId),
+);
+
+const ticketSla = respond("success", "Ticket SLA retrieved successfully.", (req) =>
+  service.getTicketSla(req.params.ticketId),
+);
+
+const history = respond("success", "Ticket SLA history retrieved successfully.", (req) =>
+  service.getHistory(req.params.ticketId),
+);
+
+const recalc = respond("updated", "Ticket SLA recalculated successfully.", (req) =>
+  service.recalculate(req.params.ticketId),
+);
+
+const preview = respond("success", "SLA preview calculated successfully.", (req) =>
+  service.preview(req.body),
+);
+
+const importHolidays = respond("success", "SLA holidays imported successfully.", (req) =>
+  service.holiday.importExcel(
+    req.params.calendarId,
+    req.validatedQuery.year,
+    req.file,
+  ),
+);
 
 async function downloadHolidayTemplate(req, res, next) {
   try {
@@ -326,44 +182,19 @@ async function downloadHolidayTemplate(req, res, next) {
 
     const buffer = await createHolidayTemplate(year);
 
-    res.setHeader(
-      "Content-Type",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    );
-
+    res.setHeader("Content-Type", XLSX_CONTENT_TYPE);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="sla-holidays-${year}-template.xlsx"`,
     );
-
     res.setHeader("Content-Length", buffer.length);
 
     return res.status(200).send(buffer);
-  } catch (e) {
-    next(e);
+  } catch (error) {
+    return next(error);
   }
 }
 
-async function importHolidays(req, res, next) {
-  try {
-    const { calendarId } = req.params;
-    const { year } = req.validatedQuery;
-
-    const result = await service.holiday.importExcel(
-      calendarId,
-      year,
-      req.file,
-    );
-
-    return ApiResponse.success(
-      res,
-      result,
-      "SLA holidays imported successfully.",
-    );
-  } catch (e) {
-    next(e);
-  }
-}
 export default Object.freeze({
   policies,
   policy,

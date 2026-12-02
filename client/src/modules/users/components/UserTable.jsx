@@ -1,11 +1,14 @@
+import { useMemo } from "react";
 import { Box, Chip, IconButton, Tooltip } from "@mui/material";
+import { useEventCallback } from "@mui/material/utils";
 
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import BlockOutlinedIcon from "@mui/icons-material/BlockOutlined";
 import CheckCircleOutlineOutlinedIcon from "@mui/icons-material/CheckCircleOutlineOutlined";
 import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutline";
 
-import { AppDataGrid } from "../../../components/data-grid";
+// Imported by path (not the barrel) so the DataGrid bundle stays lazy.
+import LazyAppDataGrid from "../../../components/data-grid/LazyAppDataGrid";
 
 import { USER_COLUMNS, isDeveloper, isSuperAdmin } from "../users.config";
 
@@ -55,145 +58,163 @@ export default function UserTable({
   pagination,
   paginationModel,
   onPaginationModelChange,
-  onEdit,
-  onStatusChange,
-  onDelete,
+  onEdit: onEditProp,
+  onStatusChange: onStatusChangeProp,
+  onDelete: onDeleteProp,
   canUpdate = false,
   canDelete = false,
   currentUserIsDeveloper = false,
 }) {
-  const columns = [
-    ...USER_COLUMNS.map((column) => {
-      if (column.field === "name") {
-        return {
-          ...column,
-          valueGetter: (_value, row) => formatUserName(row),
-        };
-      }
+  // Stable identities so the memoized columns are not rebuilt every render.
+  const onEdit = useEventCallback((row) => onEditProp?.(row));
+  const onStatusChange = useEventCallback((row) => onStatusChangeProp?.(row));
+  const onDelete = useEventCallback((row) => onDeleteProp?.(row));
 
-      if (column.field === "role") {
-        return {
-          ...column,
-          valueGetter: (_value, row) =>
-            row.role?.name ??
-            row.role?.code ??
-            row.roles?.[0]?.name ??
-            row.roles?.[0]?.code ??
-            "—",
-        };
-      }
-
-      if (column.field === "status") {
-        return {
-          ...column,
-          renderCell: ({ value }) => <StatusChip status={value} />,
-        };
-      }
-
-      if (column.field === "last_login_at") {
-        return {
-          ...column,
-          renderCell: ({ value }) => formatLastLogin(value),
-        };
-      }
-
-      return column;
-    }),
-
-    {
-      field: "actions",
-      headerName: "Actions",
-      sortable: false,
-      filterable: false,
-      disableColumnMenu: true,
-      width: 150,
-
-      renderCell: ({ row }) => {
-        const developer = isDeveloper(row);
-
-        const superAdmin = isSuperAdmin(row);
-
-        /*
-         * Developer is never an ordinary
-         * user-management target.
-         */
-        if (developer) {
-          return null;
+  const columns = useMemo(
+    () => [
+      ...USER_COLUMNS.map((column) => {
+        if (column.field === "name") {
+          return {
+            ...column,
+            valueGetter: (_value, row) => formatUserName(row),
+          };
         }
 
-        /*
-         * Super Admin may only be managed
-         * by Developer.
-         */
-        const protectedSuperAdmin = superAdmin && !currentUserIsDeveloper;
+        if (column.field === "role") {
+          return {
+            ...column,
+            valueGetter: (_value, row) =>
+              row.role?.name ??
+              row.role?.code ??
+              row.roles?.[0]?.name ??
+              row.roles?.[0]?.code ??
+              "—",
+          };
+        }
 
-        if (protectedSuperAdmin) {
+        if (column.field === "status") {
+          return {
+            ...column,
+            renderCell: ({ value }) => <StatusChip status={value} />,
+          };
+        }
+
+        if (column.field === "last_login_at") {
+          return {
+            ...column,
+            renderCell: ({ value }) => formatLastLogin(value),
+          };
+        }
+
+        return column;
+      }),
+
+      {
+        field: "actions",
+        headerName: "Actions",
+        sortable: false,
+        filterable: false,
+        disableColumnMenu: true,
+        width: 150,
+
+        renderCell: ({ row }) => {
+          const developer = isDeveloper(row);
+
+          const superAdmin = isSuperAdmin(row);
+
+          /*
+           * Developer is never an ordinary
+           * user-management target.
+           */
+          if (developer) {
+            return null;
+          }
+
+          /*
+           * Super Admin may only be managed
+           * by Developer.
+           */
+          const protectedSuperAdmin = superAdmin && !currentUserIsDeveloper;
+
+          if (protectedSuperAdmin) {
+            return (
+              <Tooltip title="Protected system administrator">
+                <span>
+                  <Chip size="small" label="Protected" variant="outlined" />
+                </span>
+              </Tooltip>
+            );
+          }
+
+          const name = row.username ?? formatUserName(row);
+
           return (
-            <Tooltip title="Protected system administrator">
-              <span>
-                <Chip size="small" label="Protected" variant="outlined" />
-              </span>
-            </Tooltip>
-          );
-        }
+            <Box sx={{ display: "flex", gap: 0.25 }}>
+              {canUpdate ? (
+                <>
+                  <Tooltip title="Edit">
+                    <IconButton
+                      size="small"
+                      onClick={() => onEdit(row)}
+                      aria-label={`Edit ${name}`}
+                    >
+                      <EditOutlinedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
 
-        return (
-          <Box>
-            {canUpdate ? (
-              <>
-                <Tooltip title="Edit">
-                  <IconButton size="small" onClick={() => onEdit(row)}>
-                    <EditOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-
-                <Tooltip
-                  title={
-                    row.status === "active" ? "Block user" : "Activate user"
-                  }
-                >
-                  <IconButton
-                    size="small"
-                    onClick={() => onStatusChange(row)}
-                    aria-label={
+                  <Tooltip
+                    title={
                       row.status === "active" ? "Block user" : "Activate user"
                     }
                   >
-                    {row.status === "active" ? (
-                      <BlockOutlinedIcon fontSize="small" />
-                    ) : (
-                      <CheckCircleOutlineOutlinedIcon fontSize="small" />
-                    )}
+                    <IconButton
+                      size="small"
+                      onClick={() => onStatusChange(row)}
+                      aria-label={`${
+                        row.status === "active" ? "Block" : "Activate"
+                      } ${name}`}
+                    >
+                      {row.status === "active" ? (
+                        <BlockOutlinedIcon fontSize="small" />
+                      ) : (
+                        <CheckCircleOutlineOutlinedIcon fontSize="small" />
+                      )}
+                    </IconButton>
+                  </Tooltip>
+                </>
+              ) : null}
+
+              {canDelete ? (
+                <Tooltip title="Delete">
+                  <IconButton
+                    size="small"
+                    color="error"
+                    onClick={() => onDelete(row)}
+                    aria-label={`Delete ${name}`}
+                  >
+                    <DeleteOutlineOutlinedIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
-              </>
-            ) : null}
-
-            {canDelete ? (
-              <Tooltip title="Delete">
-                <IconButton
-                  size="small"
-                  color="error"
-                  onClick={() => onDelete(row)}
-                >
-                  <DeleteOutlineOutlinedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            ) : null}
-          </Box>
-        );
+              ) : null}
+            </Box>
+          );
+        },
       },
-    },
-  ];
-
-  const rows = users.map((user) => ({
-    ...user,
-    id: user.id,
-  }));
+    ],
+    [
+      canUpdate,
+      canDelete,
+      currentUserIsDeveloper,
+      onEdit,
+      onStatusChange,
+      onDelete,
+    ],
+  );
 
   return (
-    <AppDataGrid
-      rows={rows}
+    <LazyAppDataGrid
+      rows={users}
+      ariaLabel="Users"
       columns={columns}
       loading={loading}
       pagination
@@ -202,11 +223,9 @@ export default function UserTable({
       paginationModel={paginationModel}
       onPaginationModelChange={onPaginationModelChange}
       pageSizeOptions={[20, 50, 100]}
-      getRowId={(row) => row.id}
-      height="clamp(420px, calc(100vh - 390px), 720px)"
-      slots={{
-        noRowsOverlay: () => <Box sx={{ p: 4 }}>No users found.</Box>,
-      }}
+      minHeight={420}
+      containerSx={{ flex: 1 }}
+      emptyMessage="No users found."
     />
   );
 }

@@ -21,13 +21,3 @@ export function getSlaStatusSeverity(status) {
       return "default";
   }
 }
-
-export function getSlaPresentationStatus(sla) {
-  if (!sla || sla.status !== SLA_STATUS.RUNNING) return sla?.status ?? SLA_STATUS.NOT_TRACKED;
-  const remaining = Number(sla.remaining_business_minutes);
-  const target = Number(sla.target_resolution_minutes);
-  if (Number.isFinite(remaining) && Number.isFinite(target) && target > 0 && remaining / target <= 0.2) {
-    return "AT_RISK";
-  }
-  return SLA_STATUS.RUNNING;
-}

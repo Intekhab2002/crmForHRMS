@@ -64,8 +64,7 @@ function extractAccessToken(req) {
     ) {
         throw AppError.unauthorized(
             "Authentication is required.",
-            [],
-            AUTH_ERROR_CODES.ACCESS_TOKEN_REQUIRED,
+            { code: AUTH_ERROR_CODES.ACCESS_TOKEN_REQUIRED },
         );
     }
 
@@ -85,8 +84,7 @@ function extractAccessToken(req) {
     ) {
         throw AppError.unauthorized(
             "Invalid authorization header.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -143,8 +141,7 @@ function buildAuthenticatedPrincipal(payload) {
     if (!userId || !sessionId) {
         throw AppError.unauthorized(
             "Invalid access token.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -191,8 +188,7 @@ async function validateAuthenticationSession({
     if (!session) {
         throw AppError.unauthorized(
             "Authentication session is invalid or has expired.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -207,8 +203,7 @@ async function validateAuthenticationSession({
     ) {
         throw AppError.unauthorized(
             "Authentication session is invalid or has expired.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -218,8 +213,7 @@ async function validateAuthenticationSession({
     if (session.revoked_at) {
         throw AppError.unauthorized(
             "Authentication session is invalid or has expired.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -235,8 +229,7 @@ async function validateAuthenticationSession({
     ) {
         throw AppError.unauthorized(
             "Authentication session is invalid or has expired.",
-            [],
-            AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+            { code: AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN },
         );
     }
 
@@ -297,10 +290,15 @@ async function authenticate(
                     error,
                 )
             ) {
+                // Expiry gets its own code so clients refresh only when the
+                // access token has simply expired.
                 throw AppError.unauthorized(
                     "Invalid or expired access token.",
-                    [],
-                    AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+                    {
+                        code: tokenService.isTokenExpiredError(error)
+                            ? AUTH_ERROR_CODES.ACCESS_TOKEN_EXPIRED
+                            : AUTH_ERROR_CODES.INVALID_ACCESS_TOKEN,
+                    },
                 );
             }
 

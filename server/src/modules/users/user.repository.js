@@ -26,6 +26,7 @@
 
 import { randomUUID } from "node:crypto";
 
+import { hiddenUserFilter } from "../rbac/hiddenIdentity.js";
 import { getQueryExecutor } from "../../database/queryExecutor.js";
 
 /**
@@ -292,6 +293,8 @@ const COUNT_USERS = `
             $2::TEXT IS NULL
             OR u.status = $2
         )
+        -- Hidden (Developer) accounts are never listed or counted.
+        AND ${hiddenUserFilter("u")}
         AND (
             $3::TEXT IS NULL
             OR EXISTS (
@@ -325,15 +328,8 @@ const FIND_USERS = `
             $4::TEXT IS NULL
             OR u.status = $4
         )
-        AND NOT EXISTS (
-            SELECT 1
-            FROM user_roles ur_developer
-            INNER JOIN roles r_developer
-                ON r_developer.id = ur_developer.role_id
-            WHERE ur_developer.user_id = u.id
-              AND r_developer.code = 'developer'
-              AND r_developer.is_active = TRUE
-        )
+        -- Hidden (Developer) accounts are never listed or counted.
+        AND ${hiddenUserFilter("u")}
         AND (
             $5::TEXT IS NULL
             OR EXISTS (

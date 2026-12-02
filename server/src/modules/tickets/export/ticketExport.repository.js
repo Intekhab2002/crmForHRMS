@@ -68,13 +68,13 @@ const TICKET_EXPORT_FROM = `
     LEFT JOIN ticket_sla ts
     ON ts.ticket_id = t.id
 
-    INNER JOIN users requester
+    INNER JOIN display_users requester
         ON requester.id = t.requester_user_id
 
-    LEFT JOIN users creator
+    LEFT JOIN display_users creator
         ON creator.id = t.created_by_user_id
 
-    LEFT JOIN users assignee
+    LEFT JOIN display_users assignee
         ON assignee.id = t.assigned_user_id
 
     LEFT JOIN contacts contact

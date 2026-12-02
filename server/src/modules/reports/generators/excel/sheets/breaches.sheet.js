@@ -1,4 +1,5 @@
 import { setupSheet, addRows } from "./_sheet.utils.js";
+import { segmentLabelsById } from "../../../utils/segments.js";
 
 export function buildBreachesSheet(workbook, data) {
   const sheet = setupSheet(workbook, "04 Breach Analysis", [
@@ -31,7 +32,7 @@ export function buildBreachEpisodesSheet(workbook, data) {
     ["Ticket", "ticketNumber", 20],
     ["Run", "runNumber", 10],
     ["Episode", "episodeNumber", 12],
-    ["Segment ID", "segmentId", 38],
+    ["Segment", "segment", 14],
     ["Target Minutes", "targetMinutes", 16],
     ["Elapsed at Breach (Min)", "elapsedAtBreach", 22],
     ["Breached At", "breachedAt", 24],
@@ -45,6 +46,9 @@ export function buildBreachEpisodesSheet(workbook, data) {
     (data.runs || []).map((run) => [`${run.ticket_id}:${run.run_number}`, run]),
   );
 
+  // Same "Segment N" labels as the "06 SLA Segments" sheet: no database ids.
+  const segmentLabels = segmentLabelsById(data.segments);
+
   addRows(
     sheet,
     (data.breachAnalysis?.episodes || []).map((episode) => {
@@ -54,7 +58,7 @@ export function buildBreachEpisodesSheet(workbook, data) {
         ticketNumber: run?.ticket_number ?? "—",
         runNumber: episode.run_number,
         episodeNumber: episode.episode_number,
-        segmentId: episode.segment_id ?? "—",
+        segment: segmentLabels.get(String(episode.segment_id)) ?? "—",
         targetMinutes: episode.target_resolution_minutes,
         elapsedAtBreach: episode.elapsedBusinessMinutesAtBreach,
         breachedAt: episode.breached_at,

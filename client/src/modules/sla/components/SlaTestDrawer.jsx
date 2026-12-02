@@ -13,12 +13,13 @@ import CalculateOutlinedIcon from "@mui/icons-material/CalculateOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 
 import slaApi from "../services/sla.api";
+import { currentMinuteIso } from "../utils/dateTimeLocal";
+import { getSlaErrorMessage } from "../utils/slaErrors";
+import SlaDateTimeField from "./SlaDateTimeField";
 import { formatDateTime, formatDurationMinutes } from "../utils/slaFormatters";
 
 function SlaTestDrawerContent({ calendarId, onClose }) {
-  const [startAt, setStartAt] = useState(() =>
-    new Date().toISOString().slice(0, 16),
-  );
+  const [startAt, setStartAt] = useState(currentMinuteIso);
   const [durationMinutes, setDurationMinutes] = useState(480);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -30,18 +31,14 @@ function SlaTestDrawerContent({ calendarId, onClose }) {
 
     try {
       const response = await slaApi.preview({
-        startAt: new Date(startAt).toISOString(),
+        startAt,
         durationMinutes: Number(durationMinutes),
         calendarId,
       });
 
       setResult(response);
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to calculate preview.",
-      );
+      setError(getSlaErrorMessage(requestError, "Unable to calculate preview."));
     } finally {
       setLoading(false);
     }
@@ -64,14 +61,7 @@ function SlaTestDrawerContent({ calendarId, onClose }) {
 
       {error ? <Alert severity="error">{error}</Alert> : null}
 
-      <TextField
-        fullWidth
-        type="datetime-local"
-        label="Start"
-        value={startAt}
-        onChange={(event) => setStartAt(event.target.value)}
-        InputLabelProps={{ shrink: true }}
-      />
+      <SlaDateTimeField label="Start" value={startAt} onChange={setStartAt} />
 
       <TextField
         fullWidth
@@ -79,7 +69,7 @@ function SlaTestDrawerContent({ calendarId, onClose }) {
         label="Duration in minutes"
         value={durationMinutes}
         onChange={(event) => setDurationMinutes(event.target.value)}
-        inputProps={{ min: 1, step: 1 }}
+        slotProps={{ htmlInput: { min: 1, step: 1 } }}
         helperText={formatDurationMinutes(Number(durationMinutes))}
       />
 
@@ -89,8 +79,9 @@ function SlaTestDrawerContent({ calendarId, onClose }) {
         onClick={calculate}
         disabled={
           !calendarId ||
+          !startAt ||
           loading ||
-          !Number.isFinite(Number(durationMinutes)) ||
+          !Number.isInteger(Number(durationMinutes)) ||
           Number(durationMinutes) < 1
         }
       >

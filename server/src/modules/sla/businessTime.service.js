@@ -1,94 +1,13 @@
-import { DateTime } from "luxon";
 import {
+  compileCalendar,
   getBusinessWindow,
   isBusinessDay,
   nextBusinessInstant,
+  toDateTime,
+  toHolidaySet,
 } from "./businessCalendar.service.js";
 
-// function dt(value, timezone) {
-//   const valueDt = DateTime.isDateTime(value)
-//     ? value.setZone(timezone)
-//     : DateTime.fromJSDate(value instanceof Date ? value : new Date(value), {
-//         zone: timezone,
-//       });
-//   if (!valueDt.isValid)
-//     throw new TypeError(`Invalid date/time: ${String(value)}`);
-//   return valueDt;
-// }
-
-function dt(value, timezone) {
-  let valueDt;
-
-  if (DateTime.isDateTime(value)) {
-    valueDt = value.setZone(timezone);
-  } else if (value instanceof Date) {
-    valueDt = DateTime.fromJSDate(value, { zone: "utc" }).setZone(timezone);
-  } else {
-    valueDt = DateTime.fromISO(String(value), { setZone: true }).setZone(
-      timezone,
-    );
-  }
-
-  if (!valueDt.isValid) {
-    throw new TypeError(`Invalid date/time: ${String(value)}`);
-  }
-
-  return valueDt;
-}
-
-export function calculateBusinessMinutes(options) {
-  return Math.floor(calculateBusinessSeconds(options) / 60);
-}
-
-export function addBusinessMinutes({
-  startAt,
-  businessMinutes,
-  calendar,
-  holidays = [],
-}) {
-  if (!Number.isInteger(businessMinutes) || businessMinutes < 0) {
-    throw new TypeError("businessMinutes must be a non-negative integer.");
-  }
-
-  let current = nextBusinessInstant(startAt, calendar, holidays);
-
-  let remainingMinutes = businessMinutes;
-
-  if (remainingMinutes === 0) {
-    return current.toJSDate();
-  }
-
-  for (let guard = 0; guard < 10000; guard += 1) {
-    const { end: businessWindowEnd } = getBusinessWindow(current, calendar);
-
-    const availableMinutes = Math.max(
-      0,
-      Math.floor(businessWindowEnd.diff(current, "minutes").minutes),
-    );
-
-    if (remainingMinutes <= availableMinutes) {
-      return current
-        .plus({
-          minutes: remainingMinutes,
-        })
-        .toJSDate();
-    }
-
-    remainingMinutes -= availableMinutes;
-
-    const nextDay = current
-      .plus({
-        days: 1,
-      })
-      .startOf("day");
-
-    current = nextBusinessInstant(nextDay, calendar, holidays);
-  }
-
-  throw new Error(
-    "Unable to calculate business target timestamp within the supported calculation window.",
-  );
-}
+const MAX_DAYS_SCANNED = 10_000;
 
 export function calculateBusinessSeconds({
   startAt,
@@ -96,8 +15,10 @@ export function calculateBusinessSeconds({
   calendar,
   holidays = [],
 }) {
-  const start = dt(startAt, calendar.timezone);
-  const end = dt(endAt, calendar.timezone);
+  const { timezone } = compileCalendar(calendar);
+  const holidaySet = toHolidaySet(holidays);
+  const start = toDateTime(startAt, timezone);
+  const end = toDateTime(endAt, timezone);
 
   if (end <= start) {
     return 0;
@@ -107,14 +28,13 @@ export function calculateBusinessSeconds({
   let totalSeconds = 0;
 
   while (day < end) {
-    if (isBusinessDay(day, calendar, holidays)) {
+    if (isBusinessDay(day, calendar, holidaySet)) {
       const { start: windowStart, end: windowEnd } = getBusinessWindow(
         day,
         calendar,
       );
 
       const effectiveStart = start > windowStart ? start : windowStart;
-
       const effectiveEnd = end < windowEnd ? end : windowEnd;
 
       if (effectiveEnd > effectiveStart) {
@@ -128,6 +48,10 @@ export function calculateBusinessSeconds({
   return Math.max(0, Math.floor(totalSeconds));
 }
 
+export function calculateBusinessMinutes(options) {
+  return Math.floor(calculateBusinessSeconds(options) / 60);
+}
+
 export function addBusinessSeconds({
   startAt,
   businessSeconds,
@@ -138,15 +62,15 @@ export function addBusinessSeconds({
     throw new TypeError("businessSeconds must be a non-negative safe integer.");
   }
 
-  let current = nextBusinessInstant(startAt, calendar, holidays);
-
+  const holidaySet = toHolidaySet(holidays);
+  let current = nextBusinessInstant(startAt, calendar, holidaySet);
   let remainingSeconds = businessSeconds;
 
   if (remainingSeconds === 0) {
     return current.toJSDate();
   }
 
-  for (let guard = 0; guard < 10000; guard += 1) {
+  for (let guard = 0; guard < MAX_DAYS_SCANNED; guard += 1) {
     const { end: businessWindowEnd } = getBusinessWindow(current, calendar);
 
     const availableSeconds = Math.max(
@@ -160,14 +84,34 @@ export function addBusinessSeconds({
 
     remainingSeconds -= availableSeconds;
 
-    const nextDay = current.plus({ days: 1 }).startOf("day");
-
-    current = nextBusinessInstant(nextDay, calendar, holidays);
+    current = nextBusinessInstant(
+      current.plus({ days: 1 }).startOf("day"),
+      calendar,
+      holidaySet,
+    );
   }
 
   throw new Error(
     "Unable to calculate business timestamp within the supported calculation window.",
   );
+}
+
+export function addBusinessMinutes({
+  startAt,
+  businessMinutes,
+  calendar,
+  holidays = [],
+}) {
+  if (!Number.isInteger(businessMinutes) || businessMinutes < 0) {
+    throw new TypeError("businessMinutes must be a non-negative integer.");
+  }
+
+  return addBusinessSeconds({
+    startAt,
+    businessSeconds: businessMinutes * 60,
+    calendar,
+    holidays,
+  });
 }
 
 export default Object.freeze({

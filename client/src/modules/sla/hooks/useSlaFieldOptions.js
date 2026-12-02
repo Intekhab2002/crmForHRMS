@@ -1,103 +1,43 @@
-
-import { useEffect, useState } from "react";
 import { apiClient } from "../../../services/api/apiClient";
+import { getSlaErrorMessage } from "../utils/slaErrors";
+import { useAsyncResource } from "./useAsyncResource";
 
-const EMPTY_OPTIONS = [];
+const EMPTY_OPTIONS = Object.freeze([]);
 
 const normalizeKey = (value) =>
-  String(value ?? "").trim().toLowerCase();
+  String(value ?? "")
+    .trim()
+    .toLowerCase();
 
+async function fetchFieldOptions(endpoint) {
+  const response = await apiClient.get(endpoint);
+  const payload = response.data?.data ?? response.data ?? [];
+  const rows = Array.isArray(payload) ? payload : (payload.rows ?? []);
+
+  return rows
+    .map((item) => ({
+      value: normalizeKey(item.code),
+      label: item.name ?? item.code ?? normalizeKey(item.code),
+    }))
+    .filter((option) => option.value);
+}
+
+/**
+ * Loads the selectable values (code + label) of an SLA ticket field.
+ * Options of a previously selected field are never exposed.
+ */
 export default function useSlaFieldOptions(field) {
-  const [state, setState] = useState({
-    fieldKey: null,
-    options: EMPTY_OPTIONS,
-    loading: false,
-    error: "",
-  });
+  const enabled = Boolean(field?.key && field?.endpoint);
 
-  useEffect(() => {
-    if (!field?.key || !field?.endpoint) {
-      setState({
-        fieldKey: null,
-        options: EMPTY_OPTIONS,
-        loading: false,
-        error: "",
-      });
+  const { data, loading, error } = useAsyncResource(
+    () => fetchFieldOptions(field.endpoint),
+    enabled ? [field.key, field.endpoint] : null,
+    { enabled },
+  );
 
-      return undefined;
-    }
-
-    const controller = new AbortController();
-
-    setState({
-      fieldKey: field.key,
-      options: EMPTY_OPTIONS,
-      loading: true,
-      error: "",
-    });
-
-    const loadOptions = async () => {
-      try {
-        const response = await apiClient.get(field.endpoint, {
-          signal: controller.signal,
-        });
-
-        if (controller.signal.aborted) return;
-
-        const payload =
-          response.data?.data ?? response.data ?? [];
-
-        const rows = Array.isArray(payload)
-          ? payload
-          : payload.rows ?? [];
-
-        const options = rows
-          .map((item) => {
-            const value = normalizeKey(item.code);
-
-            return {
-              value,
-              label: item.name ?? item.code ?? value,
-            };
-          })
-          .filter((option) => option.value);
-
-        setState({
-          fieldKey: field.key,
-          options,
-          loading: false,
-          error: "",
-        });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-
-        setState({
-          fieldKey: field.key,
-          options: EMPTY_OPTIONS,
-          loading: false,
-          error:
-            error.response?.data?.message ??
-            error.message ??
-            "Unable to load field values.",
-        });
-      }
-    };
-
-    void loadOptions();
-
-    return () => {
-      controller.abort();
-    };
-  }, [field?.key, field?.endpoint]);
-
-  // Do not expose options belonging to a previously selected field.
-  if (state.fieldKey !== field?.key) {
-    return {
-      options: EMPTY_OPTIONS,
-      loading: Boolean(field),
-      error: "",
-    };
-  }
-
-  return state;
+  return {
+    options: data ?? EMPTY_OPTIONS,
+    loading,
+    error: error ? getSlaErrorMessage(error, "Unable to load field values.") : "",
+  };
 }

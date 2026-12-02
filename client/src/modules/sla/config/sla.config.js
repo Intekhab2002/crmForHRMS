@@ -21,6 +21,7 @@ export const SLA_ROUTES = Object.freeze({
   policyCreate: "/sla/policies/new",
   policyDetail: (id) => `/sla/policies/${encodeURIComponent(id)}`,
   calendars: "/sla/calendars",
+  calendarCreate: "/sla/calendars/new",
   calendarDetail: (id) => `/sla/calendars/${encodeURIComponent(id)}`,
 });
 
@@ -49,6 +50,22 @@ export const SLA_STATUS = Object.freeze({
   BREACHED: "BREACHED",
   COMPLETED: "COMPLETED",
   STOPPED: "STOPPED",
+});
+
+/** Labels for the segment end reasons recorded by the SLA engine. */
+export const SLA_END_REASON_LABELS = Object.freeze({
+  RESOLVED: "Ticket resolved",
+  TICKET_CLOSED: "Ticket closed",
+  TICKET_REOPENED: "Ticket reopened",
+  TRIGGER_LOST: "SLA trigger no longer matches",
+  TRIGGER_CHANGED: "SLA trigger no longer matches",
+  SEVERITY_CHANGED: "Duration value changed",
+  DURATION_RULE_CHANGED: "Resolution target changed",
+  NO_VALID_RULE: "No matching SLA duration rule",
+  RULE_REMOVED: "SLA rule removed",
+  POLICY_CHANGED: "SLA policy changed",
+  STOPPED: "SLA stopped",
+  SLA_BREACHED: "Resolution target exceeded",
 });
 
 export const SLA_STATUS_LABELS = Object.freeze({

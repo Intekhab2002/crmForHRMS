@@ -452,7 +452,7 @@ export async function fetchSlaByAgent(input = {}, tx = null) {
       )::numeric AS avg_resolution
     FROM ticket_sla_run_history r
     INNER JOIN tickets t ON t.id = r.ticket_id
-    LEFT JOIN users u ON u.id = t.assigned_user_id
+    LEFT JOIN display_users u ON u.id = t.assigned_user_id
     ${built.where}
     GROUP BY t.assigned_user_id, u.first_name, u.last_name, u.username
     ORDER BY runs DESC, label ASC

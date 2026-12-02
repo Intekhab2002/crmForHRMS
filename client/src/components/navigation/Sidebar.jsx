@@ -4,9 +4,13 @@ import {
   Collapse,
   IconButton,
   List,
+  ListItem,
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  ListSubheader,
+  Menu,
+  MenuItem,
   Toolbar,
   Tooltip,
   Typography,
@@ -65,6 +69,120 @@ function filterNavigationItems(items, hasAllPermissions) {
     }));
 }
 
+function isPathActive(pathname, path) {
+  return pathname === path || pathname.startsWith(`${path}/`);
+}
+
+/** Flattens a navigation tree into rows with their nesting depth. */
+function flattenNavigation(items, depth = 0) {
+  return items.flatMap((item) => [
+    { item, depth },
+    ...flattenNavigation(item.children ?? [], depth + 1),
+  ]);
+}
+
+/**
+ * Collapsed-sidebar entry for an item with children.
+ *
+ * The icon button opens a flyout menu listing every nested route (children
+ * and deeper levels). MUI Menu provides keyboard support (Enter/Space to open,
+ * arrow keys to move, Escape to close) and menu semantics for screen readers.
+ */
+function CollapsedNavigationMenu({ item, Icon, pathname, active, onNavigate }) {
+  const [anchorEl, setAnchorEl] = useState(null);
+  const open = Boolean(anchorEl);
+  const menuId = `navigation-menu-${item.id}`;
+  const rows = flattenNavigation(item.children ?? []);
+
+  const close = () => setAnchorEl(null);
+
+  return (
+    <>
+      <Tooltip title={open ? "" : item.label} placement="right" arrow>
+        <ListItemButton
+          aria-label={item.label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          selected={active}
+          onClick={(event) => setAnchorEl(event.currentTarget)}
+          sx={{
+            mx: 0.5,
+            mb: 0.5,
+            minHeight: 44,
+            borderRadius: 1.5,
+            justifyContent: "center",
+            px: 1,
+          }}
+        >
+          <ListItemIcon sx={{ minWidth: 0, justifyContent: "center" }}>
+            {Icon ? <Icon /> : null}
+          </ListItemIcon>
+        </ListItemButton>
+      </Tooltip>
+
+      <Menu
+        id={menuId}
+        anchorEl={anchorEl}
+        open={open}
+        onClose={close}
+        anchorOrigin={{ vertical: "top", horizontal: "right" }}
+        transformOrigin={{ vertical: "top", horizontal: "left" }}
+        slotProps={{
+          list: { "aria-label": item.label, dense: true },
+          paper: { sx: { minWidth: 220, ml: 0.5 } },
+        }}
+      >
+        <ListSubheader sx={{ lineHeight: "36px", fontWeight: 700 }}>
+          {item.label}
+        </ListSubheader>
+
+        {rows.map(({ item: child, depth }) => {
+          const ChildIcon = ICONS[child.iconKey ?? child.icon];
+          const indent = { pl: 2 + depth * 2 };
+
+          // A nested group heading (it has its own children) is not a link,
+          // matching the expanded sidebar where groups only toggle.
+          if (child.children?.length) {
+            return (
+              <ListSubheader
+                key={child.id}
+                sx={{ ...indent, lineHeight: "32px", color: "text.secondary" }}
+              >
+                {child.label}
+              </ListSubheader>
+            );
+          }
+
+          const childActive = isPathActive(pathname, child.path);
+
+          return (
+            <MenuItem
+              key={child.id}
+              component={Link}
+              to={child.path}
+              selected={childActive}
+              aria-current={childActive ? "page" : undefined}
+              onClick={() => {
+                close();
+                onNavigate?.();
+              }}
+              sx={indent}
+            >
+              {ChildIcon ? (
+                <ListItemIcon>
+                  <ChildIcon fontSize="small" />
+                </ListItemIcon>
+              ) : null}
+              <ListItemText>{child.label}</ListItemText>
+            </MenuItem>
+          );
+        })}
+      </Menu>
+    </>
+  );
+}
+
 function NavigationItem({ item, pathname, collapsed, onNavigate, depth = 0 }) {
   const Icon = ICONS[item.iconKey ?? item.icon];
   const children = item.children ?? [];
@@ -91,31 +209,13 @@ function NavigationItem({ item, pathname, collapsed, onNavigate, depth = 0 }) {
   if (collapsed) {
     if (hasChildren) {
       return (
-        <Tooltip title={item.label} placement="right" arrow>
-          <ListItemButton
-            component={Link}
-            to={children[0]?.path ?? item.path}
-            selected={selected || descendantActive}
-            onClick={onNavigate}
-            sx={{
-              mx: 0.5,
-              mb: 0.5,
-              minHeight: 44,
-              borderRadius: 1.5,
-              justifyContent: "center",
-              px: 1,
-            }}
-          >
-            <ListItemIcon
-              sx={{
-                minWidth: 0,
-                justifyContent: "center",
-              }}
-            >
-              {Icon ? <Icon /> : null}
-            </ListItemIcon>
-          </ListItemButton>
-        </Tooltip>
+        <CollapsedNavigationMenu
+          item={item}
+          Icon={Icon}
+          pathname={pathname}
+          active={selected || descendantActive}
+          onNavigate={onNavigate}
+        />
       );
     }
 
@@ -300,13 +400,19 @@ export default function Sidebar({ onNavigate, collapsed = false, onToggle }) {
         }}
       >
         {visibleItems.map((item) => (
-          <NavigationItem
+          // Each entry is an <li> so the <ul> only contains list items.
+          <ListItem
             key={`${item.id}-${location.pathname}`}
-            item={item}
-            pathname={location.pathname}
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-          />
+            disablePadding
+            sx={{ display: "block" }}
+          >
+            <NavigationItem
+              item={item}
+              pathname={location.pathname}
+              collapsed={collapsed}
+              onNavigate={onNavigate}
+            />
+          </ListItem>
         ))}
       </List>
     </Box>

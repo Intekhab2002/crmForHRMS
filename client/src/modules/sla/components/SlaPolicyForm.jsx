@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Formik } from "formik";
 import * as Yup from "yup";
 import {
@@ -17,14 +17,21 @@ import {
 } from "@mui/material";
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import useSlaFieldOptions from "../hooks/useSlaFieldOptions";
+import { useAsyncResource } from "../hooks/useAsyncResource";
 import slaApi from "../services/sla.api";
 import { SLA_FIELDS } from "../config/sla.config";
+import { currentMinuteIso } from "../utils/dateTimeLocal";
 import SlaDurationRuleTable from "./SlaDurationRuleTable";
+import SlaDateTimeField from "./SlaDateTimeField";
 
 const schema = Yup.object({
   code: Yup.string()
     .trim()
-    .matches(/^[a-z0-9][a-z0-9_-]*$/, "Use lowercase letters, numbers, _ or -.")
+    .matches(
+      /^[a-z][a-z0-9_-]*$/,
+      "Start with a letter; use lowercase letters, numbers, _ or -.",
+    )
+    .max(100)
     .required("Code is required."),
   name: Yup.string().trim().max(150).required("Name is required."),
   triggerFieldKey: Yup.string().required("Trigger field is required."),
@@ -33,27 +40,68 @@ const schema = Yup.object({
   calendarId: Yup.string()
     .uuid("Select a valid calendar.")
     .required("Calendar is required."),
-  priority: Yup.number().integer().min(0).required("Priority is required."),
+  priority: Yup.number()
+    .typeError("Priority must be a number.")
+    .integer("Priority must be a whole number.")
+    .min(0)
+    .required("Priority is required."),
   effectiveFrom: Yup.string().required("Effective date is required."),
+  effectiveTo: Yup.string()
+    .nullable()
+    .test(
+      "after-from",
+      "Effective to must be later than effective from.",
+      function isAfterFrom(value) {
+        const { effectiveFrom } = this.parent;
+        return !value || !effectiveFrom || new Date(value) > new Date(effectiveFrom);
+      },
+    ),
+  rules: Yup.array().of(
+    Yup.object({
+      resolutionMinutes: Yup.number()
+        .nullable()
+        .integer("Use whole minutes.")
+        .min(1, "Must be at least 1 minute."),
+    }),
+  ),
 });
 
-const toIso = (value) => {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? new Date().toISOString()
-    : date.toISOString();
-};
+const fieldByKey = (key) => SLA_FIELDS.find((item) => item.key === key);
 
-function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
+/**
+ * Active calendars, plus the policy's current calendar when it is inactive,
+ * so an existing policy always shows (and can keep) its calendar.
+ */
+function usePolicyCalendars(currentCalendarId) {
+  const { data } = useAsyncResource(async () => {
+    const { rows } = await slaApi.listCalendars({
+      page: 1,
+      limit: 100,
+      isActive: true,
+    });
+
+    if (!currentCalendarId || rows.some((row) => row.id === currentCalendarId)) {
+      return rows;
+    }
+
+    const current = await slaApi.getCalendar(currentCalendarId).catch(() => null);
+    return current ? [...rows, current] : rows;
+  }, ["policy-calendars", currentCalendarId ?? null]);
+
+  return data ?? [];
+}
+
+function calendarLabel(calendar) {
+  const name = calendar.name ?? calendar.code;
+  return calendar.is_active === false ? `${name} (inactive)` : name;
+}
+
+function PolicyFormBody({ formik, calendars, initialDurationFieldKey }) {
   const { values, errors, touched, handleChange, handleBlur, setFieldValue } =
     formik;
 
-  const selectedTrigger = SLA_FIELDS.find(
-    (item) => item.key === values.triggerFieldKey,
-  );
-  const selectedDuration = SLA_FIELDS.find(
-    (item) => item.key === values.durationFieldKey,
-  );
+  const selectedTrigger = fieldByKey(values.triggerFieldKey);
+  const selectedDuration = fieldByKey(values.durationFieldKey);
 
   const {
     options: triggerOptions,
@@ -67,22 +115,19 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
     error: durationError,
   } = useSlaFieldOptions(selectedDuration);
 
-  // Track initialization by duration field.
-  // This prevents removed rules from being recreated automatically.
-  const initializedDurationFieldRef = useRef(null);
+  // Default rules are generated once per duration field. For an existing
+  // policy the saved rules belong to its initial duration field, so rules are
+  // only generated after the administrator selects a different field.
+  const initializedDurationFieldRef = useRef(initialDurationFieldKey);
 
   useEffect(() => {
     if (
-      !initializeDefaultRules ||
       !selectedDuration ||
       durationLoading ||
       durationError ||
-      durationOptions.length === 0
+      durationOptions.length === 0 ||
+      initializedDurationFieldRef.current === selectedDuration.key
     ) {
-      return;
-    }
-
-    if (initializedDurationFieldRef.current === selectedDuration.key) {
       return;
     }
 
@@ -100,7 +145,6 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
       );
     }
   }, [
-    initializeDefaultRules,
     selectedDuration,
     durationLoading,
     durationError,
@@ -108,6 +152,9 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
     values.rules,
     setFieldValue,
   ]);
+
+  const fieldError = (name) => Boolean(touched[name] && errors[name]);
+  const fieldHelper = (name) => (touched[name] && errors[name]) || "";
 
   return (
     <Stack spacing={3}>
@@ -128,8 +175,8 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                 value={values.code}
                 onChange={handleChange}
                 onBlur={handleBlur}
-                error={touched.code && Boolean(errors.code)}
-                helperText={touched.code && errors.code}
+                error={fieldError("code")}
+                helperText={fieldHelper("code")}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 8 }}>
@@ -140,8 +187,8 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                 value={values.name}
                 onChange={handleChange}
                 onBlur={handleBlur}
-                error={touched.name && Boolean(errors.name)}
-                helperText={touched.name && errors.name}
+                error={fieldError("name")}
+                helperText={fieldHelper("name")}
               />
             </Grid>
             <Grid size={{ xs: 12 }}>
@@ -153,7 +200,7 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                 name="description"
                 value={values.description}
                 onChange={handleChange}
-                inputProps={{ maxLength: 5000 }}
+                slotProps={{ htmlInput: { maxLength: 5000 } }}
               />
             </Grid>
           </Grid>
@@ -183,9 +230,7 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                   <TextField
                     {...params}
                     label="Trigger field"
-                    error={
-                      touched.triggerFieldKey && Boolean(errors.triggerFieldKey)
-                    }
+                    error={fieldError("triggerFieldKey")}
                   />
                 )}
               />
@@ -210,14 +255,10 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                   <TextField
                     {...params}
                     label="Trigger value"
-                    error={
-                      Boolean(triggerError) ||
-                      (touched.triggerValueKey &&
-                        Boolean(errors.triggerValueKey))
-                    }
+                    error={Boolean(triggerError) || fieldError("triggerValueKey")}
                     helperText={
                       triggerError ||
-                      (touched.triggerValueKey && errors.triggerValueKey) ||
+                      fieldHelper("triggerValueKey") ||
                       (triggerLoading ? "Loading trigger values..." : "")
                     }
                   />
@@ -237,10 +278,7 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                   <TextField
                     {...params}
                     label="Duration field"
-                    error={
-                      touched.durationFieldKey &&
-                      Boolean(errors.durationFieldKey)
-                    }
+                    error={fieldError("durationFieldKey")}
                   />
                 )}
               />
@@ -268,6 +306,7 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
           <SlaDurationRuleTable
             values={values.rules}
             options={durationOptions}
+            errors={Array.isArray(errors.rules) ? errors.rules : undefined}
             onChange={(next) => setFieldValue("rules", next)}
           />
         </Stack>
@@ -287,13 +326,13 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                 onChange={(_, option) =>
                   setFieldValue("calendarId", option?.id ?? "")
                 }
-                getOptionLabel={(option) => option.name ?? option.code}
+                getOptionLabel={calendarLabel}
                 renderInput={(params) => (
                   <TextField
                     {...params}
                     label="Business calendar"
-                    error={touched.calendarId && Boolean(errors.calendarId)}
-                    helperText={touched.calendarId && errors.calendarId}
+                    error={fieldError("calendarId")}
+                    helperText={fieldHelper("calendarId")}
                   />
                 )}
               />
@@ -306,29 +345,33 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
                 name="priority"
                 value={values.priority}
                 onChange={handleChange}
-                inputProps={{ min: 0, step: 1 }}
+                onBlur={handleBlur}
+                error={fieldError("priority")}
+                helperText={
+                  fieldHelper("priority") ||
+                  "Higher number wins when several policies match."
+                }
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 4 }}>
-              <TextField
-                fullWidth
-                type="datetime-local"
+              <SlaDateTimeField
                 label="Effective from"
                 name="effectiveFrom"
                 value={values.effectiveFrom}
-                onChange={handleChange}
-                InputLabelProps={{ shrink: true }}
+                onChange={(iso) => setFieldValue("effectiveFrom", iso ?? "")}
+                error={Boolean(errors.effectiveFrom)}
+                helperText={errors.effectiveFrom}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 4 }}>
-              <TextField
-                fullWidth
-                type="datetime-local"
+              <SlaDateTimeField
                 label="Effective to"
                 name="effectiveTo"
-                value={values.effectiveTo ?? ""}
-                onChange={handleChange}
-                InputLabelProps={{ shrink: true }}
+                value={values.effectiveTo}
+                onChange={(iso) => setFieldValue("effectiveTo", iso)}
+                error={Boolean(errors.effectiveTo)}
+                helperText={errors.effectiveTo || "Leave empty for no end date."}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 8 }}>
@@ -351,13 +394,18 @@ function PolicyFormBody({ formik, calendars, initializeDefaultRules }) {
   );
 }
 
+/**
+ * Create/edit form for an SLA policy and its duration rules.
+ *
+ * Effective dates are ISO strings in `initialValues` and in the submitted
+ * values.
+ */
 export default function SlaPolicyForm({
   initialValues,
   onSubmit,
   submitting = false,
   submitLabel = "Save policy",
 }) {
-  const [calendars, setCalendars] = useState([]);
   const initial = useMemo(
     () => ({
       code: "",
@@ -368,8 +416,8 @@ export default function SlaPolicyForm({
       durationFieldKey: "severity",
       calendarId: "",
       priority: 100,
-      effectiveFrom: new Date().toISOString().slice(0, 16),
-      effectiveTo: "",
+      effectiveFrom: currentMinuteIso(),
+      effectiveTo: null,
       isActive: true,
       rules: [],
       ...initialValues,
@@ -377,42 +425,23 @@ export default function SlaPolicyForm({
     [initialValues],
   );
 
-  useEffect(() => {
-    let active = true;
-    slaApi
-      .listCalendars({ page: 1, limit: 100, isActive: true })
-      .then((result) => {
-        if (active) setCalendars(result.rows ?? []);
-      })
-      .catch(() => {
-        if (active) setCalendars([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const calendars = usePolicyCalendars(initialValues?.calendarId);
 
   return (
     <Formik
       enableReinitialize
       initialValues={initial}
       validationSchema={schema}
-      onSubmit={async (values, helpers) => {
-        try {
-          await onSubmit(
-            {
-              ...values,
-              effectiveFrom: toIso(values.effectiveFrom),
-              effectiveTo: values.effectiveTo
-                ? toIso(values.effectiveTo)
-                : null,
-            },
-            helpers,
-          );
-        } catch (error) {
-          throw error;
-        }
-      }}
+      onSubmit={(values, helpers) =>
+        onSubmit(
+          {
+            ...values,
+            priority: Number(values.priority),
+            effectiveTo: values.effectiveTo || null,
+          },
+          helpers,
+        )
+      }
     >
       {(formik) => (
         <Box component="form" onSubmit={formik.handleSubmit} noValidate>
@@ -425,7 +454,9 @@ export default function SlaPolicyForm({
             <PolicyFormBody
               formik={formik}
               calendars={calendars}
-              initializeDefaultRules={initialValues == null}
+              initialDurationFieldKey={
+                initialValues ? initial.durationFieldKey : null
+              }
             />
             <Divider />
             <Stack direction="row" justifyContent="flex-end">

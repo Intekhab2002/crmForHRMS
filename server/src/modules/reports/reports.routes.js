@@ -3,96 +3,95 @@ import { Router } from "express";
 import authMiddleware from "../auth/auth.middleware.js";
 import rbacMiddleware from "../rbac/rbac.middleware.js";
 
-import controller from "./reports.controller.js";
+import defaultController from "./reports.controller.js";
 import validator from "./reports.validator.js";
 import { REPORT_PERMISSIONS } from "./reports.constants.js";
 
-const router = Router();
-const { authenticate } = authMiddleware;
-const { requirePermission } = rbacMiddleware;
-
-const body = (schema) => (req, res, next) => {
+/**
+ * Parses part of the request with a Zod schema. Express 5 exposes req.query
+ * as a getter, so validated query strings are stored on req.validatedQuery.
+ */
+const validate = (schema, source) => (req, res, next) => {
   try {
-    req.body = schema.parse(req.body);
+    const parsed = schema.parse(req[source]);
+    if (source === "query") req.validatedQuery = parsed;
+    else req[source] = parsed;
     next();
   } catch (error) {
     next(error);
   }
 };
 
-const params = (schema) => (req, res, next) => {
-  try {
-    req.params = schema.parse(req.params);
-    next();
-  } catch (error) {
-    next(error);
-  }
-};
+/**
+ * Builds the reports router. Authentication and authorization run before
+ * any validation, so unauthenticated callers learn nothing about inputs.
+ */
+export function createReportsRouter({
+  authenticate = authMiddleware.authenticate,
+  requirePermission = rbacMiddleware.requirePermission,
+  controller = defaultController,
+} = {}) {
+  const router = Router();
 
-const query = (schema) => (req, res, next) => {
-  try {
-    req.validatedQuery = schema.parse(req.query);
-    next();
-  } catch (error) {
-    next(error);
-  }
-};
+  const canRead = [authenticate, requirePermission(REPORT_PERMISSIONS.READ)];
+  const canGenerate = [authenticate, requirePermission(REPORT_PERMISSIONS.GENERATE)];
+  const canDownload = [authenticate, requirePermission(REPORT_PERMISSIONS.DOWNLOAD)];
+  const canDelete = [authenticate, requirePermission(REPORT_PERMISSIONS.DELETE)];
 
-router.get(
-  "/",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.READ),
-  controller.definitions,
-);
+  router.get("/", ...canRead, controller.definitions);
 
-router.get(
-  "/runs",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.READ),
-  query(validator.listRunsSchema),
-  controller.runs,
-);
+  router.get(
+    "/runs",
+    ...canRead,
+    validate(validator.listRunsSchema, "query"),
+    controller.runs,
+  );
 
-router.get(
-  "/:reportCode",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.READ),
-  params(validator.reportCodeParamSchema),
-  controller.definition,
-);
+  router.get(
+    "/runs/:runId",
+    ...canRead,
+    validate(validator.runIdParamSchema, "params"),
+    controller.run,
+  );
 
-router.post(
-  "/:reportCode/preview",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.READ),
-  params(validator.reportCodeParamSchema),
-  body(validator.previewSchema),
-  controller.preview,
-);
+  router.delete(
+    "/runs/:runId",
+    ...canDelete,
+    validate(validator.runIdParamSchema, "params"),
+    controller.remove,
+  );
 
-router.post(
-  "/:reportCode/generate",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.GENERATE),
-  params(validator.reportCodeParamSchema),
-  body(validator.generateSchema),
-  controller.generate,
-);
+  router.get(
+    "/runs/:runId/artifacts/:artifactType",
+    ...canDownload,
+    validate(validator.artifactParamSchema, "params"),
+    controller.download,
+  );
 
-router.get(
-  "/runs/:runId",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.READ),
-  params(validator.runIdParamSchema),
-  controller.run,
-);
+  router.get(
+    "/:reportCode",
+    ...canRead,
+    validate(validator.reportCodeParamSchema, "params"),
+    controller.definition,
+  );
 
-router.get(
-  "/runs/:runId/artifacts/:artifactType",
-  authenticate,
-  requirePermission(REPORT_PERMISSIONS.DOWNLOAD),
-  params(validator.artifactParamSchema),
-  controller.download,
-);
+  router.post(
+    "/:reportCode/preview",
+    ...canRead,
+    validate(validator.reportCodeParamSchema, "params"),
+    validate(validator.previewSchema, "body"),
+    controller.preview,
+  );
 
-export default router;
+  router.post(
+    "/:reportCode/generate",
+    ...canGenerate,
+    validate(validator.reportCodeParamSchema, "params"),
+    validate(validator.generateSchema, "body"),
+    controller.generate,
+  );
+
+  return router;
+}
+
+export default createReportsRouter();

@@ -1,13 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AUTH_CONFIG } from "../config/auth.config";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authService } from "../modules/auth/services/auth.service";
-import {
-  clearStoredAuth,
-  getStoredJson,
-  getStoredValue,
-  setStoredJson,
-  setStoredValue,
-} from "../utils/storage";
+import session from "../services/auth/sessionStore";
+import { getApiErrorStatus, isConnectivityError } from "../services/api/apiError";
 import {
   canAccess,
   hasAllPermissions,
@@ -17,15 +11,29 @@ import {
   normalizePermissions,
   normalizeRoles,
 } from "../utils/permissions";
-import { setAuthenticationFailureHandler } from "../services/api/apiClient";
 import { AuthContext } from "./AuthContextValue";
 
-function extractAuthData(response) {
-  return response?.data ?? response;
+/**
+ * Session status:
+ * - initializing: restoring a stored session on load
+ * - authenticated
+ * - unauthenticated
+ * - unavailable: a stored session exists but the server could not be reached
+ *   (the session is kept; the user can retry)
+ */
+const SIGNED_OUT = Object.freeze({
+  status: "unauthenticated",
+  user: null,
+  roles: [],
+  permissions: [],
+});
+
+function extractAuthData(body) {
+  return body?.data ?? body;
 }
 
 function buildPrincipal(data) {
-  const user = data?.user ?? data ?? null;
+  const user = data?.user ?? null;
 
   return {
     user,
@@ -36,129 +44,176 @@ function buildPrincipal(data) {
   };
 }
 
-export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [roles, setRoles] = useState([]);
-  const [permissions, setPermissions] = useState([]);
-  const [status, setStatus] = useState("initializing");
+/** Errors that mean "could not verify right now", not "session invalid". */
+function isTransientError(error) {
+  const status = getApiErrorStatus(error);
+  return isConnectivityError(error) || status === 429 || status >= 500;
+}
 
-  const clearAuthentication = useCallback(() => {
-    clearStoredAuth(AUTH_CONFIG.storageKeys);
-    setUser(null);
-    setRoles([]);
-    setPermissions([]);
-    setStatus("unauthenticated");
+export function AuthProvider({ children }) {
+  const [state, setState] = useState(() => ({
+    ...SIGNED_OUT,
+    status: session.hasStoredSession() ? "initializing" : "unauthenticated",
+  }));
+  const [authenticating, setAuthenticating] = useState(false);
+
+  const stateRef = useRef(state);
+  const restoreRef = useRef(null);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const signOutLocally = useCallback(() => {
+    setState(SIGNED_OUT);
   }, []);
 
-  const applyAuthentication = useCallback((data) => {
+  const applyPrincipal = useCallback((data) => {
     const principal = buildPrincipal(data);
 
-    if (principal.user) {
-      setStoredJson(AUTH_CONFIG.storageKeys.user, principal.user);
-      setUser(principal.user);
+    if (!principal.user) {
+      throw new Error("The authentication response did not include a user.");
     }
 
-    setRoles(principal.roles);
-    setPermissions(principal.permissions);
-    setStatus("authenticated");
+    session.saveUser(principal.user);
+    setState({ status: "authenticated", ...principal });
 
     return principal;
   }, []);
 
-  const login = useCallback(
-    async (credentials) => {
-      setStatus("authenticating");
+  /**
+   * Verifies the stored session with the server (refreshing it when the
+   * access token expired). Single-flight: concurrent callers share one run.
+   * Results are discarded if the user signs in/out while it runs.
+   */
+  const restoreSession = useCallback(() => {
+    if (restoreRef.current) {
+      return restoreRef.current;
+    }
+
+    const epoch = session.getEpoch();
+
+    const run = async () => {
+      if (!session.hasStoredSession()) {
+        if (session.isCurrentEpoch(epoch)) signOutLocally();
+        return;
+      }
 
       try {
-        const response = await authService.login(credentials);
-        const data = extractAuthData(response);
+        const data = extractAuthData(await authService.me());
+
+        if (session.isCurrentEpoch(epoch)) {
+          applyPrincipal(data);
+        }
+      } catch (error) {
+        if (!session.isCurrentEpoch(epoch)) {
+          return;
+        }
+
+        if (isTransientError(error)) {
+          // Keep the stored session; the user can retry once the server is back.
+          setState((current) => ({ ...current, status: "unavailable" }));
+          return;
+        }
+
+        session.clearSession();
+        signOutLocally();
+      }
+    };
+
+    const promise = run().finally(() => {
+      if (restoreRef.current === promise) {
+        restoreRef.current = null;
+      }
+    });
+
+    restoreRef.current = promise;
+    return promise;
+  }, [applyPrincipal, signOutLocally]);
+
+  const login = useCallback(
+    async (credentials) => {
+      // A new epoch: anything still running for an earlier session (a slow
+      // restore, refresh or page request) can no longer affect this sign-in.
+      const epoch = session.beginSession();
+      restoreRef.current = null;
+      setAuthenticating(true);
+
+      try {
+        const data = extractAuthData(await authService.login(credentials));
 
         if (!data?.accessToken || !data?.refreshToken || !data?.user) {
           throw new Error("Invalid authentication response.");
         }
 
-        setStoredValue(AUTH_CONFIG.storageKeys.accessToken, data.accessToken);
-        setStoredValue(AUTH_CONFIG.storageKeys.refreshToken, data.refreshToken);
+        if (!session.isCurrentEpoch(epoch)) {
+          throw new Error("Sign-in was interrupted. Please try again.");
+        }
 
-        return applyAuthentication(data);
+        session.saveTokens(data);
+        return applyPrincipal(data);
       } catch (error) {
-        clearAuthentication();
+        if (session.isCurrentEpoch(epoch)) {
+          signOutLocally();
+        }
+
         throw error;
+      } finally {
+        setAuthenticating(false);
       }
     },
-    [applyAuthentication, clearAuthentication],
+    [applyPrincipal, signOutLocally],
   );
 
+  /**
+   * Signs out immediately in the UI, then revokes the server session in the
+   * background (best effort, with the token captured before clearing).
+   */
   const logout = useCallback(async () => {
-    try {
-      if (getStoredValue(AUTH_CONFIG.storageKeys.accessToken)) {
-        await authService.logout();
-      }
-    } finally {
-      clearAuthentication();
-    }
-  }, [clearAuthentication]);
+    const accessToken = session.getAccessToken();
 
-  const restoreSession = useCallback(async () => {
-    const accessToken = getStoredValue(AUTH_CONFIG.storageKeys.accessToken);
-    const refreshToken = getStoredValue(AUTH_CONFIG.storageKeys.refreshToken);
+    session.clearSession();
+    restoreRef.current = null;
+    signOutLocally();
 
-    if (!accessToken && !refreshToken) {
-      setStatus("unauthenticated");
-      return;
-    }
-
-    try {
-      const response = await authService.me();
-      const data = extractAuthData(response);
-
-      const storedUser = getStoredJson(AUTH_CONFIG.storageKeys.user);
-      applyAuthentication({
-        user: data?.user ?? data ?? storedUser,
-        roles: data?.roles,
-        permissions: data?.permissions,
-      });
-    } catch {
-      if (!refreshToken) {
-        clearAuthentication();
-        return;
-      }
-
+    if (accessToken) {
       try {
-        const response = await authService.refresh(refreshToken);
-        const data = extractAuthData(response);
-
-        setStoredValue(AUTH_CONFIG.storageKeys.accessToken, data.accessToken);
-        setStoredValue(AUTH_CONFIG.storageKeys.refreshToken, data.refreshToken);
-
-        applyAuthentication(data);
+        await authService.logout(accessToken);
       } catch {
-        clearAuthentication();
+        // The session is already gone locally; the server revokes it on expiry.
       }
     }
-  }, [applyAuthentication, clearAuthentication]);
+  }, [signOutLocally]);
 
   useEffect(() => {
-    setAuthenticationFailureHandler(() => {
-      clearAuthentication();
-    });
-
-    let cancelled = false;
-
-    const initializeSession = async () => {
-      if (cancelled) {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "expired" || event.type === "external-signed-out") {
+        restoreRef.current = null;
+        signOutLocally();
         return;
       }
 
-      await restoreSession();
-    };
+      if (event.type === "external-changed") {
+        // Another tab signed in, possibly as a different user. Token rotation
+        // for the same user needs no action.
+        const current = stateRef.current;
+        const storedUser = session.getStoredUser();
 
-    void initializeSession();
+        if (
+          current.status !== "authenticated" ||
+          (storedUser?.id && storedUser.id !== current.user?.id)
+        ) {
+          void restoreSession();
+        }
+      }
+    });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [clearAuthentication, restoreSession]);
+    void restoreSession();
+
+    return unsubscribe;
+  }, [restoreSession, signOutLocally]);
+
+  const { status, user, roles, permissions } = state;
 
   const value = useMemo(
     () => ({
@@ -167,8 +222,9 @@ export function AuthProvider({ children }) {
       permissions,
       status,
       isInitializing: status === "initializing",
-      isAuthenticating: status === "authenticating",
+      isAuthenticating: authenticating,
       isAuthenticated: status === "authenticated",
+      isUnavailable: status === "unavailable",
       login,
       logout,
       restoreSession,
@@ -178,7 +234,7 @@ export function AuthProvider({ children }) {
       hasAllPermissions: (required) => hasAllPermissions(permissions, required),
       canAccess: (config) => canAccess(permissions, config),
     }),
-    [login, logout, permissions, restoreSession, roles, status, user],
+    [authenticating, login, logout, permissions, restoreSession, roles, status, user],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

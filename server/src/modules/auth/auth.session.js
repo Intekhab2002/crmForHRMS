@@ -321,6 +321,43 @@ function assertUserCanMaintainSession(user) {
  *     refreshToken: string
  * }>}
  */
+/**
+ * Verifies a refresh token, turning JWT failures into 401 responses.
+ *
+ * Without this, an expired or malformed refresh token surfaced as an
+ * unhandled JWT error (HTTP 500), which clients cannot distinguish from a
+ * server outage.
+ *
+ * @param {string} refreshToken
+ * @returns {object} Decoded token payload.
+ */
+function verifyRefreshTokenOrReject(refreshToken) {
+    try {
+        return tokenService.verifyRefreshToken(refreshToken);
+    } catch (error) {
+        if (tokenService.isTokenExpiredError(error)) {
+            throw new AppError({
+                message: "Authentication session has expired.",
+                statusCode: 401,
+                code: AUTH_ERROR_CODES.REFRESH_TOKEN_EXPIRED,
+            });
+        }
+
+        if (
+            tokenService.isJsonWebTokenError(error) ||
+            tokenService.isTokenNotBeforeError(error)
+        ) {
+            throw new AppError({
+                message: "Authentication session is invalid or has expired.",
+                statusCode: 401,
+                code: AUTH_ERROR_CODES.INVALID_REFRESH_TOKEN,
+            });
+        }
+
+        throw error;
+    }
+}
+
 async function createSession({
     userId,
     ipAddress = null,
@@ -489,7 +526,7 @@ async function rotateSession({
      * connection merely to discover that it is invalid.
      */
     const tokenPayload =
-        tokenService.verifyRefreshToken(
+        verifyRefreshTokenOrReject(
             refreshToken,
         );
 

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Alert,
   Button,
+  Chip,
   Divider,
   Paper,
   Stack,
@@ -19,97 +20,81 @@ import PageHeader from "../../../components/page/PageHeader";
 import SlaPolicyForm from "../components/SlaPolicyForm";
 import SlaTestDrawer from "../components/SlaTestDrawer";
 import slaApi from "../services/sla.api";
+import { useAsyncResource } from "../hooks/useAsyncResource";
 import { SLA_PERMISSIONS, SLA_ROUTES } from "../config/sla.config";
 import { formatDurationMinutes } from "../utils/slaFormatters";
+import { getSlaErrorMessage } from "../utils/slaErrors";
 import { useNotification } from "../../../components/feedback";
 
-const EMPTY_RULES = Object.freeze([]);
+function toFormRule(rule) {
+  return {
+    id: rule.id,
+    fieldValueKey: rule.field_value_key,
+    resolutionMinutes: rule.resolution_minutes,
+    isEnabled: rule.is_enabled,
+  };
+}
+
+async function loadPolicy(policyId) {
+  const [policy, rules] = await Promise.all([
+    slaApi.getPolicy(policyId),
+    slaApi.listRules(policyId),
+  ]);
+
+  return { policy, rules: (rules ?? []).map(toFormRule) };
+}
+
+function PolicyRulesList({ rules }) {
+  if (!rules.length) {
+    return (
+      <Typography color="text.secondary">
+        No resolution rules have been configured.
+      </Typography>
+    );
+  }
+
+  return rules.map((rule) => (
+    <Stack
+      key={rule.id}
+      direction="row"
+      justifyContent="space-between"
+      alignItems="center"
+      sx={{
+        p: 1.5,
+        border: 1,
+        borderColor: "divider",
+        borderRadius: 1.5,
+        opacity: rule.isEnabled ? 1 : 0.6,
+      }}
+    >
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Typography>{rule.fieldValueKey}</Typography>
+        {!rule.isEnabled ? <Chip size="small" label="Disabled" /> : null}
+      </Stack>
+      <Typography fontWeight={700}>
+        {rule.resolutionMinutes
+          ? formatDurationMinutes(rule.resolutionMinutes)
+          : "Not tracked"}
+      </Typography>
+    </Stack>
+  ));
+}
 
 export default function SlaPolicyDetailPage() {
   const { policyId } = useParams();
   const navigate = useNavigate();
   const { success, error: notifyError } = useNotification();
-  const [requestVersion, setRequestVersion] = useState(0);
-
-  const [policyRequest, setPolicyRequest] = useState({
-    requestKey: null,
-    policy: null,
-    rules: [],
-    error: "",
-  });
-
-  const requestKey = JSON.stringify([policyId, requestVersion]);
-
-  const loading = policyRequest.requestKey !== requestKey;
-
-  const policy =
-    policyRequest.requestKey === requestKey ? policyRequest.policy : null;
-
-  const rules = useMemo(
-    () =>
-      policyRequest.requestKey === requestKey
-        ? policyRequest.rules
-        : EMPTY_RULES,
-    [policyRequest.requestKey, policyRequest.rules, requestKey],
-  );
-
-  const error =
-    policyRequest.requestKey === requestKey ? policyRequest.error : "";
   const [testOpen, setTestOpen] = useState(false);
   const [tab, setTab] = useState(0);
 
-  const load = useCallback(() => {
-    setRequestVersion((current) => current + 1);
-  }, []);
+  const { data, loading, error, reload } = useAsyncResource(
+    () => loadPolicy(policyId),
+    policyId ?? null,
+    { enabled: Boolean(policyId) },
+  );
 
-  useEffect(() => {
-    if (!policyId) return undefined;
-
-    let active = true;
-
-    const fetchPolicy = async () => {
-      try {
-        const [nextPolicy, nextRules] = await Promise.all([
-          slaApi.getPolicy(policyId),
-          slaApi.listRules(policyId),
-        ]);
-
-        if (!active) return;
-
-        const mappedRules = (nextRules ?? []).map((rule) => ({
-          fieldValueKey: rule.field_value_key,
-          resolutionMinutes: rule.resolution_minutes,
-          isEnabled: rule.is_enabled,
-          id: rule.id,
-        }));
-
-        setPolicyRequest({
-          requestKey,
-          policy: nextPolicy,
-          rules: mappedRules,
-          error: "",
-        });
-      } catch (requestError) {
-        if (!active) return;
-
-        setPolicyRequest({
-          requestKey,
-          policy: null,
-          rules: [],
-          error:
-            requestError.response?.data?.message ??
-            requestError.message ??
-            "Unable to load policy.",
-        });
-      }
-    };
-
-    void fetchPolicy();
-
-    return () => {
-      active = false;
-    };
-  }, [policyId, requestKey]);
+  const policy = data?.policy ?? null;
+  const rules = data?.rules;
 
   const initialValues = useMemo(
     () =>
@@ -123,10 +108,10 @@ export default function SlaPolicyDetailPage() {
             durationFieldKey: policy.duration_field_key,
             calendarId: policy.calendar_id,
             priority: policy.priority,
-            effectiveFrom: policy.effective_from?.slice(0, 16) ?? "",
-            effectiveTo: policy.effective_to?.slice(0, 16) ?? "",
+            effectiveFrom: policy.effective_from ?? "",
+            effectiveTo: policy.effective_to ?? null,
             isActive: policy.is_active,
-            rules,
+            rules: rules ?? [],
           }
         : undefined,
     [policy, rules],
@@ -142,9 +127,9 @@ export default function SlaPolicyDetailPage() {
         triggerValueKey: values.triggerValueKey,
         durationFieldKey: values.durationFieldKey,
         calendarId: values.calendarId,
-        priority: Number(values.priority),
+        priority: values.priority,
         effectiveFrom: values.effectiveFrom,
-        effectiveTo: values.effectiveTo || null,
+        effectiveTo: values.effectiveTo,
         isActive: values.isActive,
         rules: (values.rules ?? []).map((rule) => ({
           ...(rule.id ? { id: rule.id } : {}),
@@ -155,22 +140,39 @@ export default function SlaPolicyDetailPage() {
       });
 
       success("SLA policy updated successfully.");
-
-      load();
+      reload();
     } catch (requestError) {
-      notifyError(
-        requestError.response?.data?.message ??
-          requestError.message ??
-          "Unable to update SLA policy.",
-      );
-
-      throw requestError;
+      notifyError(getSlaErrorMessage(requestError, "Unable to update SLA policy."));
     }
   };
 
-  if (loading) return <Typography>Loading SLA policy…</Typography>;
-  if (!policy)
-    return <Alert severity="error">{error || "SLA policy not found."}</Alert>;
+  const toggleActive = async () => {
+    try {
+      if (policy.is_active) {
+        await slaApi.deactivatePolicy(policyId);
+        success("SLA policy deactivated successfully.");
+      } else {
+        await slaApi.activatePolicy(policyId);
+        success("SLA policy activated successfully.");
+      }
+
+      reload();
+    } catch (requestError) {
+      notifyError(
+        getSlaErrorMessage(requestError, "Unable to change SLA policy status."),
+      );
+    }
+  };
+
+  if (!policy) {
+    return loading ? (
+      <Typography>Loading SLA policy…</Typography>
+    ) : (
+      <Alert severity="error">
+        {getSlaErrorMessage(error, "SLA policy not found.")}
+      </Alert>
+    );
+  }
 
   return (
     <Stack spacing={2.5}>
@@ -199,31 +201,9 @@ export default function SlaPolicyDetailPage() {
               <Button
                 variant="contained"
                 startIcon={
-                  policy.is_active ? (
-                    <PauseOutlinedIcon />
-                  ) : (
-                    <PlayArrowOutlinedIcon />
-                  )
+                  policy.is_active ? <PauseOutlinedIcon /> : <PlayArrowOutlinedIcon />
                 }
-                onClick={async () => {
-                  try {
-                    if (policy.is_active) {
-                      await slaApi.deactivatePolicy(policyId);
-                      success("SLA policy deactivated successfully.");
-                    } else {
-                      await slaApi.activatePolicy(policyId);
-                      success("SLA policy activated successfully.");
-                    }
-
-                    load();
-                  } catch (requestError) {
-                    notifyError(
-                      requestError.response?.data?.message ??
-                        requestError.message ??
-                        "Unable to change SLA policy status.",
-                    );
-                  }
-                }}
+                onClick={toggleActive}
               >
                 {policy.is_active ? "Deactivate" : "Activate"}
               </Button>
@@ -231,7 +211,11 @@ export default function SlaPolicyDetailPage() {
           </Stack>
         }
       />
-      {error ? <Alert severity="error">{error}</Alert> : null}
+      {error ? (
+        <Alert severity="warning">
+          {getSlaErrorMessage(error, "Unable to refresh the SLA policy.")}
+        </Alert>
+      ) : null}
       <Paper variant="outlined">
         <Tabs
           value={tab}
@@ -254,32 +238,7 @@ export default function SlaPolicyDetailPage() {
         ) : null}
         {tab === 1 ? (
           <Stack spacing={1} sx={{ p: 2.5 }}>
-            {rules.length ? (
-              rules.map((rule) => (
-                <Stack
-                  key={rule.id}
-                  direction="row"
-                  justifyContent="space-between"
-                  sx={{
-                    p: 1.5,
-                    border: 1,
-                    borderColor: "divider",
-                    borderRadius: 1.5,
-                  }}
-                >
-                  <Typography>{rule.fieldValueKey}</Typography>
-                  <Typography fontWeight={700}>
-                    {rule.resolutionMinutes
-                      ? formatDurationMinutes(rule.resolutionMinutes)
-                      : "Not tracked"}
-                  </Typography>
-                </Stack>
-              ))
-            ) : (
-              <Typography color="text.secondary">
-                No resolution rules have been configured.
-              </Typography>
-            )}
+            <PolicyRulesList rules={rules ?? []} />
           </Stack>
         ) : null}
         {tab === 2 ? (

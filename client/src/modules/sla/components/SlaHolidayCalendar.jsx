@@ -133,18 +133,30 @@ export default function SlaHolidayCalendar({
           const holiday = holidayMap.get(cell.dateKey);
           const today = isToday(cell.dateKey);
 
+          // An existing holiday opens for editing; an empty date opens the
+          // add dialog. Without the matching permission the cell is inert.
+          const handleClick = holiday
+            ? canUpdate
+              ? () => onEdit(holiday)
+              : null
+            : canCreate
+              ? () => onDateClick(cell.dateKey)
+              : null;
+
           return (
             <Paper
               key={cell.dateKey}
               variant="outlined"
               component="button"
               type="button"
-              onClick={() => onDateClick(cell.dateKey)}
+              onClick={handleClick ?? undefined}
+              aria-disabled={!handleClick}
               sx={{
                 minHeight: { xs: 76, sm: 92 },
                 p: { xs: 0.75, sm: 1 },
                 textAlign: "left",
-                cursor: "pointer",
+                color: "text.primary",
+                cursor: handleClick ? "pointer" : "default",
                 borderColor: holiday
                   ? "primary.main"
                   : today

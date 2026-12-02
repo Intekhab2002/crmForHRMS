@@ -1,9 +1,37 @@
 import { getQueryExecutor } from "../../../database/queryExecutor.js";
+import { runKeyOf } from "../utils/runKey.js";
 
-export async function fetchSegments(runs, tx = null) {
-  if (!runs.length) return [];
+/** Distinct (ticket_id, run_number) pairs, as parallel arrays for unnest(). */
+export function toRunPairs(runs) {
+  const seen = new Set();
+  const ticketIds = [];
+  const runNumbers = [];
 
-  const ticketIds = [...new Set(runs.map((run) => run.ticket_id))];
+  for (const run of runs) {
+    if (!run.ticket_id || run.run_number == null) continue;
+
+    const key = runKeyOf(run);
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    ticketIds.push(run.ticket_id);
+    runNumbers.push(Number(run.run_number));
+  }
+
+  return { ticketIds, runNumbers };
+}
+
+/**
+ * Execution segments for exactly the given SLA runs, as at the cut-off.
+ *
+ * One query serves the severity filter, severity performance, exceptions,
+ * reconciliation and the appendix. Runs are matched on (ticket, run number)
+ * in SQL, so other runs of the same tickets are never transferred, and
+ * segments that started after the cut-off are excluded.
+ */
+export async function fetchSegments(runs, dataCutoff, tx = null) {
+  const { ticketIds, runNumbers } = toRunPairs(runs);
+  if (!ticketIds.length) return [];
 
   const result = await getQueryExecutor(tx).query(
     `
@@ -21,18 +49,19 @@ export async function fetchSegments(runs, tx = null) {
         seg.consumed_business_seconds,
         seg.status,
         seg.end_reason
-      FROM ticket_sla_segments seg
-      JOIN ticket_sla ts ON ts.id = seg.ticket_sla_id
-      WHERE ts.ticket_id = ANY($1::uuid[])
-      ORDER BY ts.ticket_id, seg.run_number, seg.started_at
+      FROM unnest($1::uuid[], $2::integer[]) AS scope(ticket_id, run_number)
+      JOIN ticket_sla ts
+        ON ts.ticket_id = scope.ticket_id
+      JOIN ticket_sla_segments seg
+        ON seg.ticket_sla_id = ts.id
+       AND seg.run_number = scope.run_number
+      WHERE seg.started_at <= $3::timestamptz
+      ORDER BY ts.ticket_id, seg.run_number, seg.started_at, seg.id
     `,
-    [ticketIds],
+    [ticketIds, runNumbers, dataCutoff],
   );
 
-  const allowed = new Set(runs.map((run) => `${run.ticket_id}:${run.run_number}`));
-  return result.rows.filter((row) =>
-    allowed.has(`${row.ticket_id}:${row.run_number}`),
-  );
+  return result.rows;
 }
 
-export default Object.freeze({ fetchSegments });
+export default Object.freeze({ fetchSegments, toRunPairs });

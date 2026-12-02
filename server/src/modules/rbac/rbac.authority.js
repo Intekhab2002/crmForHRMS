@@ -220,8 +220,8 @@ function assertProtectedRoleMutation(
         targetRoleCode ===
         RBAC_ROLES.DEVELOPER
     ) {
-        throw AppError.forbidden(
-            "The Developer role is protected and cannot be modified.",
+        throw AppError.notFound(
+            "Role not found.",
             {
                 code:
                     RBAC_ERROR_CODES.DEVELOPER_PROTECTED,
@@ -235,7 +235,7 @@ function assertProtectedRoleMutation(
     ) {
         if (!actorIsDeveloper) {
             throw AppError.forbidden(
-                "Only the Developer can manage the Super Admin role.",
+                "You are not allowed to manage the Super Admin role.",
                 {
                     code:
                         RBAC_ERROR_CODES.SUPERADMIN_PROTECTED,
@@ -278,8 +278,8 @@ async function requireCanCreateRole(
     );
 
     if (requestedRoleCode === RBAC_ROLES.DEVELOPER) {
-        throw AppError.forbidden(
-            "The Developer role cannot be created through role management.",
+        throw AppError.conflict(
+            "A role with this code cannot be created.",
             {
                 code:
                     RBAC_ERROR_CODES.DEVELOPER_PROTECTED,
@@ -291,7 +291,7 @@ async function requireCanCreateRole(
     if (requestedRoleCode === RBAC_ROLES.SUPERADMIN) {
         if (!isDeveloper(context.roles)) {
             throw AppError.forbidden(
-                "Only the Developer can create the Super Admin role.",
+                "You are not allowed to create the Super Admin role.",
                 {
                     code:
                         RBAC_ERROR_CODES.SUPERADMIN_PROTECTED,
@@ -436,8 +436,8 @@ async function requireCanAssignRole(
         targetRole.code ===
         RBAC_ROLES.DEVELOPER
     ) {
-        throw AppError.forbidden(
-            "The Developer role cannot be assigned through normal user administration.",
+        throw AppError.badRequest(
+            "The requested role does not exist.",
             {
                 code:
                     RBAC_ERROR_CODES.DEVELOPER_PROTECTED,
@@ -455,7 +455,7 @@ async function requireCanAssignRole(
     ) {
         if (!actorIsDeveloper) {
             throw AppError.forbidden(
-                "Only the Developer can assign the Super Admin role.",
+                "You are not allowed to assign the Super Admin role.",
                 {
                     code:
                         RBAC_ERROR_CODES.SUPERADMIN_PROTECTED,
@@ -530,8 +530,8 @@ async function requireCanManageUser(
             RBAC_ROLES.DEVELOPER,
         )
     ) {
-        throw AppError.forbidden(
-            "The Developer account is protected.",
+        throw AppError.notFound(
+            "User not found.",
             {
                 code:
                     RBAC_ERROR_CODES.DEVELOPER_PROTECTED,
@@ -549,7 +549,7 @@ async function requireCanManageUser(
         )
     ) {
         throw AppError.forbidden(
-            "Only the Developer can manage the Super Admin account.",
+            "You are not allowed to manage this account.",
             {
                 code:
                     RBAC_ERROR_CODES.SUPERADMIN_PROTECTED,
@@ -626,8 +626,8 @@ async function requireCanRemoveRole(
         targetRole.code ===
         RBAC_ROLES.DEVELOPER
     ) {
-        throw AppError.forbidden(
-            "The Developer role cannot be removed through user administration.",
+        throw AppError.notFound(
+            "Role not found.",
             {
                 code:
                     RBAC_ERROR_CODES.DEVELOPER_PROTECTED,
@@ -641,7 +641,7 @@ async function requireCanRemoveRole(
     ) {
         if (!actorIsDeveloper) {
             throw AppError.forbidden(
-                "Only the Developer can remove the Super Admin role.",
+                "You are not allowed to remove the Super Admin role.",
                 {
                     code:
                         RBAC_ERROR_CODES.SUPERADMIN_PROTECTED,

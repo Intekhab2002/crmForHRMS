@@ -46,11 +46,18 @@ test("holiday repository query must preserve DATE semantics", async () => {
 
 test("holiday snapshot must exist in runtime engine", async () => {
   const engine = await read("slaEngine.service.js");
+  const snapshot = await read("slaSnapshot.js");
+
+  assert.match(
+    snapshot,
+    /export function readHolidaySnapshot\(runtime\)/,
+    "historical holiday snapshot helper is required",
+  );
 
   assert.match(
     engine,
-    /function holidaySnapshot\(runtime\)/,
-    "historical holiday snapshot helper is required",
+    /readHolidaySnapshot\(runtime\)/,
+    "engine must read the runtime holiday snapshot",
   );
 
   assert.match(

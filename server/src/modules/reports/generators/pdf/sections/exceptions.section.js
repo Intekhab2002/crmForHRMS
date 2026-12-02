@@ -6,7 +6,7 @@ export function renderExceptions(doc, data) {
     ["Code", "Ticket", "Run", "Status", "Message"],
     data.exceptions.map((row) => [
       row.code,
-      row.ticketNumber || row.ticketId,
+      row.ticketNumber || "—",
       row.runNumber,
       row.status,
       row.message,

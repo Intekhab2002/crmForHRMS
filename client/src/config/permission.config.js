@@ -79,6 +79,7 @@ export const PERMISSIONS = Object.freeze({
   REPORTS_NAVIGATION: "reports:navigation",
   REPORTS_GENERATE: "reports:generate",
   REPORTS_DOWNLOAD: "reports:download",
+  REPORTS_DELETE: "reports:delete",
 });
 
 export default PERMISSIONS;

@@ -22,7 +22,7 @@ import ArrowCircleRightOutlinedIcon from "@mui/icons-material/ArrowCircleRightOu
 import RestoreOutlinedIcon from "@mui/icons-material/RestoreOutlined";
 import ConfirmationDialog from "../../../components/feedback/ConfirmationDialog";
 import PageHeader from "../../../components/page/PageHeader";
-import { AppDataGrid } from "../../../components/data-grid";
+import AppDataGrid from "../../../components/data-grid/AppDataGrid";
 import { useAuth } from "../../../context/useAuth";
 import { PERMISSIONS } from "../../../config/permission.config";
 import ContactFilters from "../components/ContactFilters";

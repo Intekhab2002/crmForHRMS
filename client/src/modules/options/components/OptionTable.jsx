@@ -5,7 +5,7 @@ import BlockOutlinedIcon from "@mui/icons-material/BlockOutlined";
 import CheckCircleOutlineOutlinedIcon from "@mui/icons-material/CheckCircleOutlineOutlined";
 import IconButton from "@mui/material/IconButton";
 
-import { AppDataGrid } from "../../../components/data-grid";
+import AppDataGrid from "../../../components/data-grid/AppDataGrid";
 
 function StatusChip({ active }) {
   return (

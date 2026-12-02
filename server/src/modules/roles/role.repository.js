@@ -4,6 +4,7 @@
  */
 
 import { getQueryExecutor } from "../../database/queryExecutor.js";
+import { hiddenRoleFilter, hiddenUserFilter } from "../rbac/hiddenIdentity.js";
 
 const ROLE_SELECT_FIELDS = `
     r.id,
@@ -51,7 +52,7 @@ const FIND_ROLE_BY_NAME = `
 const FIND_ROLES = `
     SELECT ${ROLE_SELECT_FIELDS}
     FROM roles r
-    WHERE r.code <> 'developer'
+    WHERE ${hiddenRoleFilter("r")}
       AND ($1::TEXT IS NULL OR r.code ILIKE '%' || $1 || '%' OR r.name ILIKE '%' || $1 || '%')
       AND ($2::BOOLEAN IS NULL OR r.is_active = $2)
       AND ($3::BOOLEAN IS NULL OR r.is_system = $3)
@@ -63,7 +64,7 @@ const FIND_ROLES = `
 const COUNT_ROLES = `
     SELECT COUNT(*)::BIGINT AS total
     FROM roles r
-    WHERE r.code <> 'developer'
+    WHERE ${hiddenRoleFilter("r")}
       AND ($1::TEXT IS NULL OR r.code ILIKE '%' || $1 || '%' OR r.name ILIKE '%' || $1 || '%')
       AND ($2::BOOLEAN IS NULL OR r.is_active = $2)
       AND ($3::BOOLEAN IS NULL OR r.is_system = $3);
@@ -130,7 +131,17 @@ const FIND_ROLE_USERS = `
     FROM user_roles ur
     INNER JOIN users u ON u.id = ur.user_id
     WHERE ur.role_id = $1::UUID
+      AND ${hiddenUserFilter("u")}
     ORDER BY u.username ASC;
+`;
+
+// Displayed assignment count: hidden accounts are never counted.
+const COUNT_VISIBLE_ROLE_USERS = `
+    SELECT COUNT(*)::BIGINT AS total
+    FROM user_roles ur
+    INNER JOIN users u ON u.id = ur.user_id
+    WHERE ur.role_id = $1::UUID
+      AND ${hiddenUserFilter("u")};
 `;
 
 const COUNT_ROLE_USERS = `
@@ -344,6 +355,14 @@ async function countRoleUsers(roleId, transactionContext = null) {
   return Number(result.rows[0]?.total ?? 0);
 }
 
+async function countVisibleRoleUsers(roleId, transactionContext = null) {
+  const result = await getExecutor(transactionContext).query(
+    COUNT_VISIBLE_ROLE_USERS,
+    [roleId],
+  );
+  return Number(result.rows[0]?.total ?? 0);
+}
+
 async function countRoleUsersForUpdate(roleId, transactionContext = null) {
   if (!transactionContext) {
     throw new TypeError(
@@ -474,6 +493,7 @@ export default Object.freeze({
   findRolePermissions,
   findRoleUsers,
   countRoleUsers,
+  countVisibleRoleUsers,
   countRoleUsersForUpdate,
   findActivePermissionIds,
   replaceRolePermissions,

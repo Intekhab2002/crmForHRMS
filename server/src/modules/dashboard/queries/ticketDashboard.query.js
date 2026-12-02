@@ -470,7 +470,7 @@ const PROFESSIONAL_DIMENSIONS = Object.freeze({
     label: "dashboard_dimension.name",
   },
   assignedTo: {
-    join: `LEFT JOIN users dashboard_dimension ON dashboard_dimension.id = t.assigned_user_id`,
+    join: `LEFT JOIN display_users dashboard_dimension ON dashboard_dimension.id = t.assigned_user_id`,
     key: "dashboard_dimension.id::text",
     label: `COALESCE(NULLIF(TRIM(CONCAT_WS(' ', dashboard_dimension.first_name, dashboard_dimension.last_name)), ''), dashboard_dimension.username, dashboard_dimension.email)`,
   },
@@ -490,7 +490,7 @@ const PROFESSIONAL_DIMENSIONS = Object.freeze({
     label: "dashboard_dimension.name",
   },
   createdBy: {
-    join: `LEFT JOIN users dashboard_dimension ON dashboard_dimension.id = t.created_by_user_id`,
+    join: `LEFT JOIN display_users dashboard_dimension ON dashboard_dimension.id = t.created_by_user_id`,
     key: "dashboard_dimension.id::text",
     label: `COALESCE(NULLIF(TRIM(CONCAT_WS(' ', dashboard_dimension.first_name, dashboard_dimension.last_name)), ''), dashboard_dimension.username, dashboard_dimension.email)`,
   },

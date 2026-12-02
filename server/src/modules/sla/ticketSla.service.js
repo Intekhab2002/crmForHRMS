@@ -3,6 +3,20 @@ import repository from "./sla.repository.js";
 import { SLA_STATUS, SLA_ERROR_CODES } from "./sla.constants.js";
 import runtimeCalculator from "./slaRuntimeCalculator.service.js";
 import breachEpisodeService from "./slaBreachEpisode.service.js";
+import {
+  buildPolicySnapshot,
+  persistedSeconds,
+  readHolidaySnapshot,
+  remainingMinutes,
+  runtimeElapsedSeconds,
+  toWholeMinutes,
+} from "./slaSnapshot.js";
+
+const TERMINAL_STATUSES = Object.freeze([
+  SLA_STATUS.COMPLETED,
+  SLA_STATUS.STOPPED,
+]);
+
 async function requireTicket(id, tx = null) {
   const ticket = await repository.oneTicket(id, tx);
   if (!ticket)
@@ -12,86 +26,84 @@ async function requireTicket(id, tx = null) {
   return ticket;
 }
 
-function snapshot(policy, rule, holidays = []) {
+/**
+ * Holidays applying to a run.
+ *
+ * Holidays are frozen when a run starts. Later transitions of the same run
+ * (resume, duration change, rule removal/re-addition) keep that frozen list so
+ * every segment of a run is measured against the same calendar.
+ */
+async function resolveRunHolidays(existing, policy, { newRun = false }, tx) {
+  const frozen = newRun ? null : readHolidaySnapshot(existing);
+  const sameCalendar =
+    existing?.policy_snapshot?.policy?.calendarId === policy.calendar_id;
+
+  if (frozen !== null && sameCalendar) {
+    return frozen;
+  }
+
+  return repository.listHolidays(policy.calendar_id, {}, tx);
+}
+
+/** Reads consumed seconds from an engine consumption result. */
+function consumption(consumedResult) {
   return {
-    policy: {
-      id: policy.id,
-      code: policy.code,
-      name: policy.name,
-      triggerFieldKey: policy.trigger_field_key,
-      triggerValueKey: policy.trigger_value_key,
-      durationFieldKey: policy.duration_field_key,
-      calendarId: policy.calendar_id,
-      calendarCode: policy.calendar_code,
-      timezone: policy.calendar_timezone,
-      businessHoursPerDay: Number(policy.business_hours_per_day),
-      workdayStartTime: policy.workday_start_time,
-      workdayEndTime: policy.workday_end_time,
-      includeSaturday: policy.include_saturday,
-      includeSunday: policy.include_sunday,
-      holidays: holidays.map((holiday) =>
-        typeof holiday === "string"
-          ? holiday
-          : (holiday.holiday_date ?? holiday.holidayDate),
-      ),
-    },
-    rule: {
-      id: rule?.id ?? null,
-      fieldValueKey: rule?.field_value_key ?? null,
-      resolutionMinutes: rule?.resolution_minutes ?? null,
-    },
+    totalSeconds: persistedSeconds(
+      consumedResult?.totalConsumedSeconds,
+      consumedResult?.totalConsumed,
+    ),
+    segmentSeconds: persistedSeconds(
+      consumedResult?.activeSegmentConsumedSeconds,
+      consumedResult?.activeSegmentConsumed,
+    ),
   };
 }
 
-async function get(id) {
-  await requireTicket(id);
+/** Closes the open segment of the runtime's current run, if one exists. */
+async function closeOpenSegment(
+  runtime,
+  { now, consumedSeconds, status, endReason },
+  tx,
+) {
+  const openSegment = await repository.oneOpenSegmentForRun(
+    runtime.id,
+    runtime.run_number,
+    tx,
+  );
 
-  const sla = await repository.oneTicketSla(id);
-
-  const calculatedAt = new Date();
-
-  if (!sla) {
-    return {
-      ticketId: id,
-      status: SLA_STATUS.NOT_TRACKED,
-      segments: [],
-      breach_episodes: [],
-      elapsedBusinessMinutes: 0,
-      remainingBusinessMinutes: null,
-      elapsed_business_minutes: 0,
-      remaining_business_minutes: null,
-      elapsed_business_seconds: 0,
-      remaining_business_seconds: null,
-      breached_elapsed_business_seconds: 0,
-      breached_elapsed_business_minutes: null,
-      breached_target_resolution_minutes: null,
-      breached_at: null,
-      calculated_at: calculatedAt.toISOString(),
-      clock_state: "INACTIVE",
-      next_transition_at: null,
-    };
+  if (!openSegment) {
+    return null;
   }
 
-  const segments = await repository.listSegments(sla.id);
-
-  const currentRunSegments = segments.filter(
-    (segment) => Number(segment.run_number) === Number(sla.run_number),
+  return repository.closeSegment(
+    {
+      ticketSlaId: runtime.id,
+      runNumber: runtime.run_number,
+      endedAt: now,
+      consumedSeconds,
+      status,
+      endReason,
+    },
+    tx,
   );
+}
 
-  const [activeEpisode, episodes] = await Promise.all([
-    repository.activeBreachEpisode(sla.id, sla.run_number),
-    repository.listBreachEpisodes(sla.id),
-  ]);
-
-  const live = runtimeCalculator.calculateLiveRuntime(
-    sla,
-    currentRunSegments,
-    calculatedAt,
-    activeEpisode,
-  );
-
+function openSegmentData(runtime, { startedAt, policy, durationValueKey, targetMinutes }) {
   return {
-    ...sla,
+    ticketSlaId: runtime.id,
+    runNumber: runtime.run_number,
+    startedAt,
+    triggerValueKey: policy.trigger_value_key,
+    durationValueKey,
+    targetMinutes,
+    consumedBusinessSeconds: 0,
+    status: SLA_STATUS.RUNNING,
+  };
+}
+
+/** Maps calculateLiveRuntime() output to the ticket SLA API fields. */
+function liveFields(live) {
+  return {
     status: live.status,
 
     elapsedBusinessMinutes: live.elapsedBusinessMinutes,
@@ -102,41 +114,112 @@ async function get(id) {
 
     elapsed_business_seconds: live.elapsedBusinessSeconds,
     remaining_business_seconds: live.remainingBusinessSeconds,
+
+    // Total due time: elapsed − target (negative while time remains).
+    target_business_seconds: live.targetBusinessSeconds,
+    due_business_seconds: live.dueBusinessSeconds,
+    overdue_business_seconds: live.overdueBusinessSeconds,
     breached_elapsed_business_seconds: live.breachedElapsedBusinessSeconds,
 
+    // Elapsed time of the currently open segment only.
+    current_segment_elapsed_business_seconds:
+      live.currentSegmentElapsedBusinessSeconds,
+    current_segment_started_at: live.currentSegmentStartedAt,
+    current_segment_duration_value_key: live.currentSegmentDurationValueKey,
+    current_segment_target_minutes: live.currentSegmentTargetMinutes,
+
+    calculated_at: live.calculatedAt,
+    clock_state: live.clockState,
+    next_transition_at: live.nextTransitionAt,
+  };
+}
+
+/**
+ * Returns the live SLA view of a ticket. This is a read-only path: it never
+ * writes or takes row locks.
+ *
+ * @param {string} id Ticket id.
+ * @param {{ now?: Date, tx?: object|null }} [options]
+ */
+async function get(id, { now = new Date(), tx = null } = {}) {
+  await requireTicket(id, tx);
+
+  const sla = await repository.oneTicketSla(id, tx);
+
+  if (!sla) {
+    return {
+      ticketId: id,
+      ...liveFields(runtimeCalculator.calculateLiveRuntime(null, [], now)),
+      segments: [],
+      breach_episodes: [],
+      breached_elapsed_business_minutes: null,
+      breached_target_resolution_minutes: null,
+      breached_at: null,
+    };
+  }
+
+  const snapshotCalendarId = sla.policy_snapshot?.policy?.calendarId;
+  const needsLiveHolidays =
+    readHolidaySnapshot(sla) === null && Boolean(snapshotCalendarId);
+
+  const [segments, activeEpisode, episodes, liveHolidays] = await Promise.all([
+    repository.listSegments(sla.id, null, tx),
+    repository.activeBreachEpisode(sla.id, sla.run_number, tx, {
+      forUpdate: false,
+    }),
+    repository.listBreachEpisodes(sla.id, null, tx),
+    needsLiveHolidays
+      ? repository.listHolidays(snapshotCalendarId, {}, tx)
+      : Promise.resolve(null),
+  ]);
+
+  const currentRunSegments = segments.filter(
+    (segment) => Number(segment.run_number) === Number(sla.run_number),
+  );
+
+  const live = runtimeCalculator.calculateLiveRuntime(
+    sla,
+    currentRunSegments,
+    now,
+    activeEpisode,
+    liveHolidays,
+  );
+
+  return {
+    ...sla,
+    ...liveFields(live),
+
     breached_at: activeEpisode?.breached_at ?? null,
-
     breached_elapsed_business_minutes: activeEpisode
-      ? Math.floor(
-          Number(activeEpisode.elapsed_business_seconds_at_breach) / 60,
-        )
+      ? toWholeMinutes(activeEpisode.elapsed_business_seconds_at_breach)
       : null,
-
     breached_target_resolution_minutes:
       activeEpisode?.target_resolution_minutes ?? null,
 
     breach_episodes: episodes,
-    calculated_at: live.calculatedAt,
-    clock_state: live.clockState,
-    next_transition_at: live.nextTransitionAt,
-
     segments,
   };
-}
-
-function remaining(target, consumed) {
-  return Math.max(Number(target ?? 0) - Number(consumed ?? 0), 0);
 }
 
 async function history(id) {
   await requireTicket(id);
   const sla = await repository.oneTicketSla(id);
-  return {
-    ticketId: id,
-    status: sla?.status ?? SLA_STATUS.NOT_TRACKED,
-    segments: sla ? await repository.listSegments(sla.id) : [],
-    breachEpisodes: sla ? await repository.listBreachEpisodes(sla.id) : [],
-  };
+
+  if (!sla) {
+    return {
+      ticketId: id,
+      status: SLA_STATUS.NOT_TRACKED,
+      segments: [],
+      breachEpisodes: [],
+    };
+  }
+
+  const [segments, breachEpisodes] = await Promise.all([
+    repository.listSegments(sla.id),
+    repository.listBreachEpisodes(sla.id),
+  ]);
+
+  return { ticketId: id, status: sla.status, segments, breachEpisodes };
 }
 
 async function setNotTracked(
@@ -153,17 +236,10 @@ async function setNotTracked(
   const existing = await repository.oneTicketSla(ticket.id, tx);
   const now = options.now ?? new Date();
 
-  const elapsedSeconds = Math.max(
-    0,
-    Number(
-      options.totalConsumedSeconds ??
-        Number(
-          options.preserveElapsed ?? existing?.elapsed_business_minutes ?? 0,
-        ) * 60,
-    ),
+  const elapsedSeconds = persistedSeconds(
+    options.totalConsumedSeconds,
+    options.preserveElapsed ?? existing?.elapsed_business_minutes,
   );
-
-  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
 
   if (existing) {
     await breachEpisodeService.clear({
@@ -179,35 +255,23 @@ async function setNotTracked(
     existing &&
     [SLA_STATUS.RUNNING, SLA_STATUS.BREACHED].includes(existing.status)
   ) {
-    const openSegment = await repository.oneOpenSegmentForRun(
-      existing.id,
-      existing.run_number,
+    await closeOpenSegment(
+      existing,
+      {
+        now,
+        consumedSeconds: persistedSeconds(
+          options.activeSegmentConsumedSeconds,
+          options.activeSegmentConsumed,
+        ),
+        status: SLA_STATUS.PAUSED,
+        endReason: options.endReason ?? "NO_VALID_RULE",
+      },
       tx,
     );
-
-    if (openSegment) {
-      const activeSeconds = Math.max(
-        0,
-        Number(
-          options.activeSegmentConsumedSeconds ??
-            Number(options.activeSegmentConsumed ?? 0) * 60,
-        ),
-      );
-
-      await repository.closeSegment(
-        existing.id,
-        existing.run_number,
-        now,
-        Math.floor(activeSeconds / 60),
-        SLA_STATUS.PAUSED,
-        tx,
-        options.endReason ?? "NO_VALID_RULE",
-        activeSeconds,
-      );
-    }
   }
 
-  const holidayRows = await repository.listHolidays(policy.calendar_id, {}, tx);
+  const holidayRows = await resolveRunHolidays(existing, policy, {}, tx);
+  const durationValue = durationValueKey ?? null;
 
   return repository.upsertTicketSla(
     {
@@ -216,11 +280,14 @@ async function setNotTracked(
       slaPolicyId: policy.id,
       status: SLA_STATUS.NOT_TRACKED,
 
+      // Keep the run's original activation time when tracking resumes later.
+      activatedAt: existing?.activated_at ?? null,
+
       breachedAt: null,
       breachedElapsedBusinessMinutes: null,
       breachedTargetResolutionMinutes: null,
 
-      elapsedBusinessMinutes: elapsedMinutes,
+      elapsedBusinessMinutes: toWholeMinutes(elapsedSeconds),
       elapsedBusinessSeconds: elapsedSeconds,
       remainingBusinessMinutes: null,
 
@@ -228,10 +295,11 @@ async function setNotTracked(
 
       activationFieldKey: policy.trigger_field_key,
       activationFieldValueKey: policy.trigger_value_key,
-      durationFieldKey: policy.duration_field_key,
-      durationFieldValueKey: durationValueKey ?? null,
+      // The database requires the duration key and value to be set together.
+      durationFieldKey: durationValue ? policy.duration_field_key : null,
+      durationFieldValueKey: durationValue,
 
-      policySnapshot: snapshot(policy, null, holidayRows),
+      policySnapshot: buildPolicySnapshot(policy, null, holidayRows),
     },
     tx,
   );
@@ -239,11 +307,10 @@ async function setNotTracked(
 
 async function activate(ticket, policy, rule, now, tx = null) {
   const existing = await repository.oneTicketSla(ticket.id, tx);
-  const holidayRows = await repository.listHolidays(policy.calendar_id, {}, tx);
   const isNewRuntime = !existing || existing.status === SLA_STATUS.NOT_TRACKED;
-  const isRestart =
-    existing &&
-    [SLA_STATUS.STOPPED, SLA_STATUS.COMPLETED].includes(existing.status);
+  const isRestart = Boolean(
+    existing && TERMINAL_STATUSES.includes(existing.status),
+  );
 
   let runNumber = existing?.run_number ?? 1;
 
@@ -253,16 +320,19 @@ async function activate(ticket, policy, rule, now, tx = null) {
     runNumber = await repository.nextTicketSlaRunNumber(ticket.id, tx);
   }
 
-  const activationAt = isNewRuntime || isRestart ? now : existing.activated_at;
+  const holidayRows = await resolveRunHolidays(
+    existing,
+    policy,
+    { newRun: isRestart || !existing },
+    tx,
+  );
+
+  // A restart begins a new run; otherwise the run keeps its first activation.
+  const activationAt = isRestart ? now : (existing?.activated_at ?? now);
 
   const initialConsumedSeconds = isRestart
     ? 0
-    : Number(
-        existing?.elapsed_business_seconds ??
-          Number(existing?.elapsed_business_minutes ?? 0) * 60,
-      );
-
-  const initialConsumed = Math.floor(initialConsumedSeconds / 60);
+    : runtimeElapsedSeconds(existing);
 
   const targetMinutes = Number(rule.resolution_minutes);
 
@@ -284,9 +354,10 @@ async function activate(ticket, policy, rule, now, tx = null) {
 
       targetResolutionMinutes: targetMinutes,
       elapsedBusinessSeconds: initialConsumedSeconds,
-      elapsedBusinessMinutes: initialConsumed,
-      remainingBusinessMinutes: Math.floor(
-        Math.max(targetMinutes * 60 - initialConsumedSeconds, 0) / 60,
+      elapsedBusinessMinutes: toWholeMinutes(initialConsumedSeconds),
+      remainingBusinessMinutes: remainingMinutes(
+        targetMinutes,
+        initialConsumedSeconds,
       ),
 
       lastCalculatedAt: now,
@@ -294,24 +365,19 @@ async function activate(ticket, policy, rule, now, tx = null) {
       activationFieldValueKey: policy.trigger_value_key,
       durationFieldKey: policy.duration_field_key,
       durationFieldValueKey: rule.field_value_key,
-      policySnapshot: snapshot(policy, rule, holidayRows),
+      policySnapshot: buildPolicySnapshot(policy, rule, holidayRows),
     },
     tx,
   );
 
   if (isNewRuntime || isRestart) {
     await repository.createSegment(
-      {
-        ticketSlaId: runtime.id,
-        runNumber,
-        startedAt: activationAt,
-        triggerValueKey: policy.trigger_value_key,
+      openSegmentData(runtime, {
+        startedAt: now,
+        policy,
         durationValueKey: rule.field_value_key,
         targetMinutes,
-        consumedMinutes: 0,
-        consumedBusinessSeconds: 0,
-        status: SLA_STATUS.RUNNING,
-      },
+      }),
       tx,
     );
   }
@@ -320,43 +386,19 @@ async function activate(ticket, policy, rule, now, tx = null) {
 }
 
 async function pause(runtime, now, consumedResult, tx = null) {
-  const totalSeconds = Math.max(
-    0,
-    Number(
-      consumedResult?.totalConsumedSeconds ??
-        Number(consumedResult?.totalConsumed ?? 0) * 60,
-    ),
-  );
-
-  const totalMinutes = Math.floor(totalSeconds / 60);
-
-  const activeSeconds = Math.max(
-    0,
-    Number(
-      consumedResult?.activeSegmentConsumedSeconds ??
-        Number(consumedResult?.activeSegmentConsumed ?? 0) * 60,
-    ),
-  );
+  const { totalSeconds, segmentSeconds } = consumption(consumedResult);
 
   if (runtime.status !== SLA_STATUS.PAUSED) {
-    const openSegment = await repository.oneOpenSegmentForRun(
-      runtime.id,
-      runtime.run_number,
+    await closeOpenSegment(
+      runtime,
+      {
+        now,
+        consumedSeconds: segmentSeconds,
+        status: SLA_STATUS.PAUSED,
+        endReason: "TRIGGER_LOST",
+      },
       tx,
     );
-
-    if (openSegment) {
-      await repository.closeSegment(
-        runtime.id,
-        runtime.run_number,
-        now,
-        Math.floor(activeSeconds / 60),
-        SLA_STATUS.PAUSED,
-        tx,
-        "TRIGGER_LOST",
-        activeSeconds,
-      );
-    }
   }
 
   return repository.updateTicketSla(
@@ -365,12 +407,10 @@ async function pause(runtime, now, consumedResult, tx = null) {
       status: SLA_STATUS.PAUSED,
       pausedAt: now,
       elapsedBusinessSeconds: totalSeconds,
-      elapsedBusinessMinutes: totalMinutes,
-      remainingBusinessMinutes: Math.floor(
-        Math.max(
-          Number(runtime.target_resolution_minutes ?? 0) * 60 - totalSeconds,
-          0,
-        ) / 60,
+      elapsedBusinessMinutes: toWholeMinutes(totalSeconds),
+      remainingBusinessMinutes: remainingMinutes(
+        runtime.target_resolution_minutes,
+        totalSeconds,
       ),
       lastCalculatedAt: now,
     },
@@ -380,29 +420,13 @@ async function pause(runtime, now, consumedResult, tx = null) {
 
 async function changeDuration(
   runtime,
-  { ticket, policy, rule, durationValueKey, endReason = "SEVERITY_CHANGED" },
+  { policy, rule, durationValueKey, endReason = "SEVERITY_CHANGED" },
   now,
   currentSegmentConsumedSeconds,
   totalConsumedSeconds,
   tx = null,
 ) {
-  const existingOpenSegment = await repository.oneOpenSegmentForRun(
-    runtime.id,
-    runtime.run_number,
-    tx,
-  );
-
-  if (!existingOpenSegment) {
-    throw AppError.conflict(
-      "Cannot change SLA duration because no active segment exists.",
-      {
-        code: SLA_ERROR_CODES.INVALID_RUNTIME,
-      },
-    );
-  }
-
   const segmentSeconds = Math.max(0, Number(currentSegmentConsumedSeconds));
-
   const totalSeconds = Math.max(0, Number(totalConsumedSeconds));
 
   if (
@@ -412,54 +436,50 @@ async function changeDuration(
     throw new TypeError("SLA duration values must be integer seconds.");
   }
 
-  const holidayRows = await repository.listHolidays(policy.calendar_id, {}, tx);
-
-  await repository.closeSegment(
-    runtime.id,
-    runtime.run_number,
-    now,
-    Math.floor(segmentSeconds / 60),
-    SLA_STATUS.STOPPED,
-    tx,
-    endReason,
-    segmentSeconds,
-  );
-
-  await repository.createSegment(
+  const closed = await closeOpenSegment(
+    runtime,
     {
-      ticketSlaId: runtime.id,
-      runNumber: runtime.run_number,
-      startedAt: now,
-      triggerValueKey: policy.trigger_value_key,
-      durationValueKey,
-      targetMinutes: Number(rule.resolution_minutes),
-      consumedMinutes: 0,
-      consumedBusinessSeconds: 0,
-      status: SLA_STATUS.RUNNING,
+      now,
+      consumedSeconds: segmentSeconds,
+      status: SLA_STATUS.STOPPED,
+      endReason,
     },
     tx,
   );
 
-  const targetSeconds = Number(rule.resolution_minutes) * 60;
+  if (!closed) {
+    throw AppError.conflict(
+      "Cannot change SLA duration because no active segment exists.",
+      { code: SLA_ERROR_CODES.INVALID_RUNTIME },
+    );
+  }
+
+  const targetMinutes = Number(rule.resolution_minutes);
+
+  await repository.createSegment(
+    openSegmentData(runtime, {
+      startedAt: now,
+      policy,
+      durationValueKey,
+      targetMinutes,
+    }),
+    tx,
+  );
+
+  const holidayRows = await resolveRunHolidays(runtime, policy, {}, tx);
 
   return repository.updateTicketSla(
     runtime.id,
     {
       status: SLA_STATUS.RUNNING,
       pausedAt: null,
-
-      targetResolutionMinutes: Number(rule.resolution_minutes),
-
+      targetResolutionMinutes: targetMinutes,
       elapsedBusinessSeconds: totalSeconds,
-      elapsedBusinessMinutes: Math.floor(totalSeconds / 60),
-
-      remainingBusinessMinutes: Math.floor(
-        Math.max(targetSeconds - totalSeconds, 0) / 60,
-      ),
-
+      elapsedBusinessMinutes: toWholeMinutes(totalSeconds),
+      remainingBusinessMinutes: remainingMinutes(targetMinutes, totalSeconds),
       durationFieldValueKey: durationValueKey,
       lastCalculatedAt: now,
-      policySnapshot: snapshot(policy, rule, holidayRows),
+      policySnapshot: buildPolicySnapshot(policy, rule, holidayRows),
     },
     tx,
   );
@@ -471,8 +491,6 @@ async function resume(ticket, policy, rule, now, consumedSeconds, tx = null) {
     throw AppError.conflict("Cannot resume SLA because no SLA runtime exists.");
   }
 
-  const holidayRows = await repository.listHolidays(policy.calendar_id, {}, tx);
-
   const existingOpenSegment = await repository.oneOpenSegmentForRun(
     runtime.id,
     runtime.run_number,
@@ -482,86 +500,72 @@ async function resume(ticket, policy, rule, now, consumedSeconds, tx = null) {
   if (existingOpenSegment) {
     throw AppError.conflict(
       "Cannot resume SLA because an active segment already exists.",
-      {
-        code: SLA_ERROR_CODES.MULTIPLE_OPEN_SEGMENTS,
-      },
+      { code: SLA_ERROR_CODES.MULTIPLE_OPEN_SEGMENTS },
     );
   }
 
-  const consumedMinutes = Math.floor(consumedSeconds / 60);
+  const targetMinutes = Number(rule.resolution_minutes);
+
   await repository.createSegment(
-    {
-      ticketSlaId: runtime.id,
-      runNumber: runtime.run_number,
+    openSegmentData(runtime, {
       startedAt: now,
-      triggerValueKey: policy.trigger_value_key,
+      policy,
       durationValueKey: rule.field_value_key,
-      targetMinutes: rule.resolution_minutes,
-      consumedBusinessSeconds: 0,
-      status: SLA_STATUS.RUNNING,
-    },
+      targetMinutes,
+    }),
     tx,
   );
+
+  const holidayRows = await resolveRunHolidays(runtime, policy, {}, tx);
+
   return repository.updateTicketSla(
     runtime.id,
     {
       status: SLA_STATUS.RUNNING,
       pausedAt: null,
-      targetResolutionMinutes: rule.resolution_minutes,
+      targetResolutionMinutes: targetMinutes,
       elapsedBusinessSeconds: consumedSeconds,
-      elapsedBusinessMinutes: consumedMinutes,
-      remainingBusinessMinutes: Math.floor(
-        Math.max(Number(rule.resolution_minutes) * 60 - consumedSeconds, 0) /
-          60,
-      ),
+      elapsedBusinessMinutes: toWholeMinutes(consumedSeconds),
+      remainingBusinessMinutes: remainingMinutes(targetMinutes, consumedSeconds),
       durationFieldValueKey: rule.field_value_key,
       lastCalculatedAt: now,
-      policySnapshot: snapshot(policy, rule, holidayRows),
+      policySnapshot: buildPolicySnapshot(policy, rule, holidayRows),
     },
     tx,
   );
 }
 
+/** Breach-episode clearance reason recorded for each terminal end reason. */
+function breachClearReason(status, endReason) {
+  if (endReason === "TICKET_CLOSED" || endReason === "POLICY_CHANGED") {
+    return endReason;
+  }
+
+  return status === SLA_STATUS.STOPPED ? "SLA_STOPPED" : "SLA_COMPLETED";
+}
+
+/**
+ * Finalizes a run as COMPLETED or STOPPED, closes its open segment, clears any
+ * open breach episode and archives the run.
+ */
 async function terminal(
   runtime,
-  now,
-  totalConsumed,
-  segmentConsumed,
-  status,
+  { now, status, endReason, totalSeconds, segmentSeconds },
   tx = null,
-  endReasonOverride = null,
-  totalConsumedSeconds = null,
-  segmentConsumedSeconds = null,
 ) {
-  const allowedTerminalStatuses = [SLA_STATUS.COMPLETED, SLA_STATUS.STOPPED];
-
-  if (!allowedTerminalStatuses.includes(status)) {
+  if (!TERMINAL_STATUSES.includes(status)) {
     throw AppError.conflict(`Invalid terminal SLA status: ${status}.`, {
       code: SLA_ERROR_CODES.INVALID_RUNTIME,
     });
   }
 
-  // A stopped run is immutable unless the ticket itself has been closed.
-  // syncTicket() intentionally allows ticket closure to take precedence.
+  // Completed runs are immutable. Stopped runs may only be finalized as
+  // completed for the explicit ticket-closure transition.
   const isClosingStoppedRun =
     runtime.status === SLA_STATUS.STOPPED &&
     status === SLA_STATUS.COMPLETED &&
-    endReasonOverride === "TICKET_CLOSED";
+    endReason === "TICKET_CLOSED";
 
-  const totalSeconds = Math.max(
-    0,
-    Number(totalConsumedSeconds ?? Number(totalConsumed ?? 0) * 60),
-  );
-
-  const activeSeconds = Math.max(
-    0,
-    Number(segmentConsumedSeconds ?? Number(segmentConsumed ?? 0) * 60),
-  );
-
-  const totalMinutes = Math.floor(totalSeconds / 60);
-
-  // Completed runs are immutable. Stopped runs may only be finalized as
-  // completed for the explicit ticket-closure transition.
   if (
     runtime.status === SLA_STATUS.COMPLETED ||
     (runtime.status === SLA_STATUS.STOPPED && !isClosingStoppedRun)
@@ -576,30 +580,18 @@ async function terminal(
     );
   }
 
-  const endReason =
-    endReasonOverride ??
-    (status === SLA_STATUS.COMPLETED ? "RESOLVED" : "TICKET_CLOSED");
+  const total = Math.max(0, Number(totalSeconds) || 0);
 
-  // Close the current run's active segment. The repository's database
-  // constraint enforces no more than one open segment per run.
-  const openSegment = await repository.oneOpenSegmentForRun(
-    runtime.id,
-    runtime.run_number,
+  await closeOpenSegment(
+    runtime,
+    {
+      now,
+      consumedSeconds: Math.max(0, Number(segmentSeconds) || 0),
+      status,
+      endReason,
+    },
     tx,
   );
-
-  if (openSegment) {
-    await repository.closeSegment(
-      runtime.id,
-      runtime.run_number,
-      now,
-      Math.floor(activeSeconds / 60),
-      status,
-      tx,
-      endReason,
-      activeSeconds,
-    );
-  }
 
   const updated = await repository.updateTicketSla(
     runtime.id,
@@ -617,13 +609,11 @@ async function terminal(
       // A terminal transition must never erase the first breach timestamp.
       breachedAt: runtime.breached_at ?? null,
 
-      elapsedBusinessSeconds: totalSeconds,
-      elapsedBusinessMinutes: totalMinutes,
-      remainingBusinessMinutes: Math.floor(
-        Math.max(
-          Number(runtime.target_resolution_minutes ?? 0) * 60 - totalSeconds,
-          0,
-        ) / 60,
+      elapsedBusinessSeconds: total,
+      elapsedBusinessMinutes: toWholeMinutes(total),
+      remainingBusinessMinutes: remainingMinutes(
+        runtime.target_resolution_minutes,
+        total,
       ),
       lastCalculatedAt: now,
     },
@@ -639,9 +629,8 @@ async function terminal(
   await breachEpisodeService.clear({
     runtime,
     now,
-    reason:
-      endReasonOverride === "TICKET_CLOSED" ? "TICKET_CLOSED" : "SLA_COMPLETED",
-    elapsedBusinessSeconds: totalSeconds,
+    reason: breachClearReason(status, endReason),
+    elapsedBusinessSeconds: total,
     tx,
   });
 
@@ -658,54 +647,40 @@ async function complete(
   tx = null,
   endReason = "RESOLVED",
 ) {
-  const totalConsumed = Number(
-    consumedResult?.totalConsumed ?? consumedResult ?? 0,
-  );
-
-  const segmentConsumed = Number(
-    consumedResult?.activeSegmentConsumed ?? totalConsumed,
-  );
+  const { totalSeconds, segmentSeconds } = consumption(consumedResult);
 
   return terminal(
     runtime,
-    now,
-    totalConsumed,
-    segmentConsumed,
-    SLA_STATUS.COMPLETED,
+    {
+      now,
+      status: SLA_STATUS.COMPLETED,
+      endReason,
+      totalSeconds,
+      segmentSeconds,
+    },
     tx,
-    endReason,
-    consumedResult?.totalConsumedSeconds,
-    consumedResult?.activeSegmentConsumedSeconds,
   );
 }
 
-async function stop(runtime, now, consumedResult, tx = null) {
-  const totalSeconds = Math.max(
-    0,
-    Number(
-      consumedResult?.totalConsumedSeconds ??
-        Number(consumedResult?.totalConsumed ?? 0) * 60,
-    ),
-  );
-
-  const segmentSeconds = Math.max(
-    0,
-    Number(
-      consumedResult?.activeSegmentConsumedSeconds ??
-        Number(consumedResult?.activeSegmentConsumed ?? 0) * 60,
-    ),
-  );
+async function stop(
+  runtime,
+  now,
+  consumedResult,
+  tx = null,
+  endReason = "STOPPED",
+) {
+  const { totalSeconds, segmentSeconds } = consumption(consumedResult);
 
   return terminal(
     runtime,
-    now,
-    Math.floor(totalSeconds / 60),
-    Math.floor(segmentSeconds / 60),
-    SLA_STATUS.STOPPED,
+    {
+      now,
+      status: SLA_STATUS.STOPPED,
+      endReason,
+      totalSeconds,
+      segmentSeconds,
+    },
     tx,
-    "TICKET_CLOSED",
-    totalSeconds,
-    segmentSeconds,
   );
 }
 

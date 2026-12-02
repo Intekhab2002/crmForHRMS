@@ -15,7 +15,7 @@ const FIND_BY_TICKET = `
         ta.created_at,
         ta.updated_at
     FROM ticket_attachments ta
-    INNER JOIN users u
+    INNER JOIN display_users u
         ON u.id = ta.user_id
     WHERE ta.ticket_id = $1::UUID
     ORDER BY ta.created_at DESC;
@@ -36,7 +36,7 @@ const FIND_BY_ID = `
         ta.created_at,
         ta.updated_at
     FROM ticket_attachments ta
-    INNER JOIN users u
+    INNER JOIN display_users u
         ON u.id = ta.user_id
     WHERE ta.id = $1::UUID
     LIMIT 1;

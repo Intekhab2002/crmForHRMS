@@ -5,14 +5,12 @@ import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import CanAccess from "../../../components/rbac/CanAccess";
 import slaApi from "../services/sla.api";
 import { SLA_PERMISSIONS } from "../config/sla.config";
+import { getSlaErrorMessage, getSlaValidationErrors } from "../utils/slaErrors";
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-function getErrorMessage(error, fallback) {
-  return error?.response?.data?.message ?? error?.message ?? fallback;
-}
 
 function triggerBlobDownload(blob, filename) {
   const url = window.URL.createObjectURL(blob);
@@ -54,7 +52,7 @@ export default function SlaHolidayExcelActions({
     } catch (error) {
       setMessage({
         severity: "error",
-        text: getErrorMessage(error, "Unable to download the Excel template."),
+        text: getSlaErrorMessage(error, "Unable to download the Excel template."),
       });
     } finally {
       setDownloading(false);
@@ -103,7 +101,7 @@ export default function SlaHolidayExcelActions({
     setMessage(null);
 
     try {
-      const result = await slaApi.importHolidays(calendarId,  year,file);
+      const result = await slaApi.importHolidays(calendarId, year, file);
       const data = result ?? {};
 
       setMessage({
@@ -121,7 +119,7 @@ export default function SlaHolidayExcelActions({
 
       await onImported?.();
     } catch (error) {
-      const validationErrors = error?.response?.data?.data?.errors;
+      const validationErrors = getSlaValidationErrors(error);
 
       setMessage({
         severity: "error",
@@ -132,7 +130,7 @@ export default function SlaHolidayExcelActions({
                   `Row ${item.row ?? "?"}: ${item.message ?? "Invalid value."}`,
               )
               .join(" ")
-          : getErrorMessage(error, "Unable to import the Excel file."),
+          : getSlaErrorMessage(error, "Unable to import the Excel file."),
       });
     } finally {
       setImporting(false);

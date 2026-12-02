@@ -36,6 +36,11 @@ export const reportsApi = Object.freeze({
     return response.data.data;
   },
 
+  async deleteRun(runId) {
+    const response = await apiClient.delete(`${BASE}/runs/${runId}`);
+    return response.data.data;
+  },
+
   async download(runId, artifactType) {
     const response = await apiClient.get(
       `${BASE}/runs/${runId}/artifacts/${artifactType}`,

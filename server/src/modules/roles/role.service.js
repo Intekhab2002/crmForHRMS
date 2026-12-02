@@ -7,13 +7,15 @@ import { executeTransaction } from "../../database/transaction.js";
 import roleRepository from "./role.repository.js";
 import { ROLE_ERROR_CODES, ROLE_SYSTEM_CODES } from "./role.constant.js";
 import rbacAuthority from "../rbac/rbac.authority.js";
+import { isHiddenRole, isHiddenUser } from "../rbac/hiddenIdentity.js";
 import { randomUUID } from "node:crypto";
 import { USER_ERROR_CODES } from "../users/user.constants.js";
 import { RBAC_ERROR_CODES } from "../rbac/rbac.constants.js";
 
 async function requireRole(roleId, transactionContext = null) {
   const role = await roleRepository.findRoleById(roleId, transactionContext);
-  if (!role) {
+  // The hidden role answers exactly like a missing role.
+  if (!role || isHiddenRole(role)) {
     throw AppError.notFound("Role not found.", {
       code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
     });
@@ -72,7 +74,7 @@ async function getRoleById(roleId, actorUserId) {
 
   const [permissions, userCount] = await Promise.all([
     roleRepository.findRolePermissions(roleId),
-    roleRepository.countRoleUsers(roleId),
+    roleRepository.countVisibleRoleUsers(roleId),
   ]);
 
   return {
@@ -175,8 +177,8 @@ async function updateRole(roleId, data, actorUserId) {
 
   if (data.isActive === false) {
     if (role.code === ROLE_SYSTEM_CODES.DEVELOPER) {
-      throw AppError.forbidden("The Developer role cannot be deactivated.", {
-        code: ROLE_ERROR_CODES.ROLE_DEVELOPER_PROTECTED,
+      throw AppError.notFound("Role not found.", {
+        code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
       });
     }
 
@@ -239,8 +241,8 @@ async function deactivateRole(roleId, actorUserId) {
   await rbacAuthority.assertNotManagingOwnSuperAdminRole(actorUserId, role);
 
   if (role.code === ROLE_SYSTEM_CODES.DEVELOPER) {
-    throw AppError.forbidden("The Developer role cannot be deactivated.", {
-      code: ROLE_ERROR_CODES.ROLE_DEVELOPER_PROTECTED,
+    throw AppError.notFound("Role not found.", {
+      code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
     });
   }
 
@@ -337,7 +339,7 @@ async function assignRoleToUser(roleId, userId, actorUserId) {
         transactionContext,
       );
 
-      if (!user) {
+      if (!user || (await isHiddenUser(userId, transactionContext))) {
         throw AppError.notFound("User not found.", {
           code: USER_ERROR_CODES.USER_NOT_FOUND,
         });
@@ -409,7 +411,7 @@ async function removeRoleFromUser(roleId, userId, actorUserId) {
         transactionContext,
       );
 
-      if (!user) {
+      if (!user || (await isHiddenUser(userId, transactionContext))) {
         throw AppError.notFound("User not found.", {
           code: USER_ERROR_CODES.USER_NOT_FOUND,
         });
@@ -453,8 +455,8 @@ async function deleteRole(roleId, actorUserId) {
       );
 
       if (role.code === ROLE_SYSTEM_CODES.DEVELOPER) {
-        throw AppError.forbidden("The Developer role cannot be deleted.", {
-          code: ROLE_ERROR_CODES.ROLE_DEVELOPER_PROTECTED,
+        throw AppError.notFound("Role not found.", {
+          code: ROLE_ERROR_CODES.ROLE_NOT_FOUND,
         });
       }
 

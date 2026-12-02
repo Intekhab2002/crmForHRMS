@@ -75,8 +75,7 @@ function normalizeIdentifier(identifier) {
   if (typeof identifier !== "string" || identifier.trim().length === 0) {
     throw AppError.badRequest(
       "Authentication identifier is required.",
-      [],
-      "AUTH_IDENTIFIER_REQUIRED",
+      { code: "AUTH_IDENTIFIER_REQUIRED" },
     );
   }
 
@@ -97,8 +96,7 @@ function assertPassword(password) {
   if (typeof password !== "string" || password.length === 0) {
     throw AppError.badRequest(
       "Password is required.",
-      [],
-      "AUTH_PASSWORD_REQUIRED",
+      { code: "AUTH_PASSWORD_REQUIRED" },
     );
   }
 }
@@ -164,16 +162,14 @@ function assertLoginAllowed(user) {
   if (!user) {
     throw AppError.unauthorized(
       "Invalid username/email or password.",
-      [],
-      AUTH_ERROR_CODES.INVALID_CREDENTIALS,
+      { code: AUTH_ERROR_CODES.INVALID_CREDENTIALS },
     );
   }
 
   if (isAccountTemporarilyLocked(user)) {
     throw AppError.unauthorized(
       "Invalid username/email or password.",
-      [],
-      AUTH_ERROR_CODES.ACCOUNT_LOCKED,
+      { code: AUTH_ERROR_CODES.ACCOUNT_LOCKED },
     );
   }
 
@@ -184,36 +180,31 @@ function assertLoginAllowed(user) {
     case AUTH_ACCOUNT_STATUS.PENDING:
       throw AppError.unauthorized(
         "Invalid username/email or password.",
-        [],
-        AUTH_ERROR_CODES.ACCOUNT_PENDING,
+        { code: AUTH_ERROR_CODES.ACCOUNT_PENDING },
       );
 
     case AUTH_ACCOUNT_STATUS.INACTIVE:
       throw AppError.unauthorized(
         "Invalid username/email or password.",
-        [],
-        AUTH_ERROR_CODES.ACCOUNT_INACTIVE,
+        { code: AUTH_ERROR_CODES.ACCOUNT_INACTIVE },
       );
 
     case AUTH_ACCOUNT_STATUS.SUSPENDED:
       throw AppError.unauthorized(
         "Invalid username/email or password.",
-        [],
-        AUTH_ERROR_CODES.ACCOUNT_SUSPENDED,
+        { code: AUTH_ERROR_CODES.ACCOUNT_SUSPENDED },
       );
 
     case AUTH_ACCOUNT_STATUS.LOCKED:
       throw AppError.unauthorized(
         "Invalid username/email or password.",
-        [],
-        AUTH_ERROR_CODES.ACCOUNT_LOCKED,
+        { code: AUTH_ERROR_CODES.ACCOUNT_LOCKED },
       );
 
     default:
       throw AppError.unauthorized(
         "Invalid username/email or password.",
-        [],
-        AUTH_ERROR_CODES.INVALID_CREDENTIALS,
+        { code: AUTH_ERROR_CODES.INVALID_CREDENTIALS },
       );
   }
 }
@@ -397,18 +388,9 @@ async function login({
 
     throw AppError.unauthorized(
       "Invalid username/email or password.",
-      [],
-      AUTH_ERROR_CODES.INVALID_CREDENTIALS,
+      { code: AUTH_ERROR_CODES.INVALID_CREDENTIALS },
     );
   }
-  console.log("LOGIN_TRACE_01_PASSWORD_VERIFIED");
-
-  /**
-   * ------------------------------------------------------------------------
-   * Reset failed-login security state.
-   * ------------------------------------------------------------------------
-   */
-  await authRepository.resetLoginSecurityState(user.id);
 
   /**
    * ------------------------------------------------------------------------
@@ -430,8 +412,6 @@ async function login({
     userAgent: metadata.userAgent,
   });
 
-  console.log("LOGIN_TRACE_02_SESSION_CREATED");
-
   /**
    * ------------------------------------------------------------------------
    * Generate access token.
@@ -443,24 +423,17 @@ async function login({
     userId: user.id,
     sessionId: sessionResult.session.id,
   });
-  console.log("LOGIN_TRACE_03_ACCESS_TOKEN_GENERATED");
   /**
    * ------------------------------------------------------------------------
-   * Update successful-login metadata.
+   * Record the successful login (clears failed-attempt state and stores
+   * last-login metadata in one statement) and load the authorization context.
+   * The two are independent, so they run in parallel.
    * ------------------------------------------------------------------------
    */
-  await authRepository.updateLastLogin(user.id, metadata.ipAddress);
-
-  console.log("LOGIN_TRACE_04_LAST_LOGIN_UPDATED");
-
-  /**
-   * ------------------------------------------------------------------------
-   * Load authorization roles.
-   * ------------------------------------------------------------------------
-   */
-
-  const authorization = await rbacRepository.findAuthorizationContext(user.id);
-  console.log("LOGIN_TRACE_05_RBAC_LOADED");
+  const [, authorization] = await Promise.all([
+    authRepository.recordSuccessfulLogin(user.id, metadata.ipAddress),
+    rbacRepository.findAuthorizationContext(user.id),
+  ]);
 
   /**
    * ------------------------------------------------------------------------
@@ -474,8 +447,6 @@ async function login({
   if (!Array.isArray(authorization.roles)) {
     throw new Error("Authentication authorization roles are invalid.");
   }
-
-  console.log("LOGIN_TRACE_06_RESPONSE_OBJECT_BUILDING");
   /**
    * ------------------------------------------------------------------------
    * Build the response DTO explicitly.
@@ -499,8 +470,6 @@ async function login({
 
     session: sanitizeAuthenticatedSession(sessionResult.session),
   };
-
-  console.log("LOGIN_TRACE_07_SERVICE_RETURNING");
 
   return authenticationResult;
 }
@@ -528,8 +497,7 @@ async function refresh({ refreshToken, ipAddress = null, userAgent = null }) {
   if (typeof refreshToken !== "string" || refreshToken.length === 0) {
     throw AppError.unauthorized(
       "Refresh token is required.",
-      [],
-      AUTH_ERROR_CODES.INVALID_REFRESH_TOKEN,
+      { code: AUTH_ERROR_CODES.INVALID_REFRESH_TOKEN },
     );
   }
 
@@ -581,8 +549,7 @@ async function logout({ sessionId }) {
   if (typeof sessionId !== "string" || sessionId.length === 0) {
     throw AppError.badRequest(
       "Session ID is required.",
-      [],
-      "AUTH_SESSION_ID_REQUIRED",
+      { code: "AUTH_SESSION_ID_REQUIRED" },
     );
   }
 
@@ -607,8 +574,7 @@ async function getCurrentUser({ userId }) {
   if (typeof userId !== "string" || userId.length === 0) {
     throw AppError.unauthorized(
       "Authenticated user is required.",
-      [],
-      AUTH_ERROR_CODES.USER_NOT_FOUND,
+      { code: AUTH_ERROR_CODES.USER_NOT_FOUND },
     );
   }
 
@@ -617,8 +583,7 @@ async function getCurrentUser({ userId }) {
   if (!user) {
     throw AppError.unauthorized(
       "Authenticated user was not found.",
-      [],
-      AUTH_ERROR_CODES.USER_NOT_FOUND,
+      { code: AUTH_ERROR_CODES.USER_NOT_FOUND },
     );
   }
 

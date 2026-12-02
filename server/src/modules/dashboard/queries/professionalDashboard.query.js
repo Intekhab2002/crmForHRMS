@@ -113,7 +113,7 @@ const DIMENSIONS = Object.freeze({
       )
     `,
     join: `
-      LEFT JOIN users dashboard_dimension
+      LEFT JOIN display_users dashboard_dimension
         ON dashboard_dimension.id = t.assigned_user_id
     `,
   }),
@@ -176,7 +176,7 @@ const DIMENSIONS = Object.freeze({
       )
     `,
     join: `
-      LEFT JOIN users dashboard_dimension
+      LEFT JOIN display_users dashboard_dimension
         ON dashboard_dimension.id = t.created_by_user_id
     `,
   }),

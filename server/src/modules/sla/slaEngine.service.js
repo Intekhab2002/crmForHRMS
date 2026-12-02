@@ -8,104 +8,88 @@ import resolver from "./slaPolicyResolver.service.js";
 import ticketSla from "./ticketSla.service.js";
 import { SLA_STATUS } from "./sla.constants.js";
 import { executeTransaction } from "../../database/transaction.js";
+import {
+  calendarFromPolicy,
+  policyFromSnapshot as readPolicySnapshot,
+  readHolidaySnapshot,
+  runtimeElapsedSeconds,
+  segmentConsumedSeconds,
+  toWholeMinutes,
+} from "./slaSnapshot.js";
 
-function closed(ticket) {
-  const status = String(ticket.status_code ?? "")
+function statusCode(ticket) {
+  return String(ticket.status_code ?? "")
     .trim()
     .toUpperCase();
+}
+
+function closed(ticket) {
+  const status = statusCode(ticket);
   return status === "CLOSED" || status === "CLOSE";
 }
 
 function resolved(ticket) {
-  return (
-    String(ticket.status_code ?? "")
-      .trim()
-      .toUpperCase() === "RESOLVED"
-  );
+  return statusCode(ticket) === "RESOLVED";
 }
 
 function normalize(value) {
   return resolver.normalizeValueKey(value);
 }
 
-function calendarFromPolicy(policy) {
-  return {
-    timezone: policy.calendar_timezone,
-    business_hours_per_day: Number(policy.business_hours_per_day),
-    workday_start_time: policy.workday_start_time,
-    workday_end_time: policy.workday_end_time,
-    include_saturday: policy.include_saturday,
-    include_sunday: policy.include_sunday,
-  };
+function sameKey(a, b) {
+  return normalize(a) === normalize(b);
 }
 
-async function holidays(policy, tx) {
-  return repository.listHolidays(policy.calendar_id, {}, tx);
-}
-
-function persistedSegmentSeconds(segment) {
-  return Math.max(
-    0,
-    Number(
-      segment.consumed_business_seconds ??
-        Number(segment.consumed_minutes ?? 0) * 60,
-    ),
+/** A rule tracks time only when it is enabled and has a positive target. */
+function isTrackableRule(rule) {
+  return Boolean(
+    rule &&
+      rule.is_enabled &&
+      rule.resolution_minutes != null &&
+      Number(rule.resolution_minutes) >= 1,
   );
 }
 
 function policyFromSnapshot(runtime) {
-  const p = runtime?.policy_snapshot?.policy;
-
-  if (!p) {
-    return null;
-  }
-
-  return {
-    id: p.id,
-    code: p.code,
-    name: p.name,
-    trigger_field_key: p.triggerFieldKey,
-    trigger_value_key: normalize(p.triggerValueKey),
-    duration_field_key: p.durationFieldKey,
-    calendar_id: p.calendarId,
-    calendar_code: p.calendarCode,
-    calendar_timezone: p.timezone,
-    business_hours_per_day: p.businessHoursPerDay,
-    workday_start_time: p.workdayStartTime,
-    workday_end_time: p.workdayEndTime,
-    include_saturday: p.includeSaturday,
-    include_sunday: p.includeSunday,
-  };
+  return readPolicySnapshot(runtime, normalize);
 }
 
-async function getSegments(runtime, tx) {
-  return repository.listSegments(runtime.id, runtime.run_number, tx);
+/**
+ * Holidays used for a runtime: the run's frozen snapshot when present,
+ * otherwise the calendar's current holidays (legacy runtimes).
+ */
+async function runtimeHolidays(runtime, policy, tx) {
+  const snapshotHolidays = readHolidaySnapshot(runtime);
+
+  return snapshotHolidays !== null
+    ? snapshotHolidays
+    : repository.listHolidays(policy.calendar_id, {}, tx);
 }
 
-async function calculateSegmentConsumed(segment, now, policy, holidayRows) {
-  const baseline = persistedSegmentSeconds(segment);
+function liveSegmentSeconds(segment, now, calendar, holidayRows) {
+  const baseline = segmentConsumedSeconds(segment);
 
   if (segment.ended_at) {
     return baseline;
   }
 
-  const liveSeconds = calculateBusinessSeconds({
-    startAt: segment.started_at,
-    endAt: now,
-    calendar: calendarFromPolicy(policy),
-    holidays: holidayRows,
-  });
-
-  return baseline + liveSeconds;
+  return (
+    baseline +
+    calculateBusinessSeconds({
+      startAt: segment.started_at,
+      endAt: now,
+      calendar,
+      holidays: holidayRows,
+    })
+  );
 }
 
 async function calculateRuntimeConsumed(runtime, now, policy, tx) {
-  const segments = await getSegments(runtime, tx);
+  // Restrict calculations to the current run.
+  const segments = await repository.listSegments(runtime.id, runtime.run_number, tx);
 
-  const snapshotHolidays = holidaySnapshot(runtime);
-
-  const holidayRows =
-    snapshotHolidays !== null ? snapshotHolidays : await holidays(policy, tx);
+  const holidayRows = await runtimeHolidays(runtime, policy, tx);
+  const calendar = calendarFromPolicy(policy);
 
   const openSegments = segments.filter((segment) => !segment.ended_at);
 
@@ -115,29 +99,26 @@ async function calculateRuntimeConsumed(runtime, now, policy, tx) {
     );
   }
 
+  const activeSegment = openSegments[0] ?? null;
   let totalConsumedSeconds = 0;
+  let activeSegmentConsumedSeconds = 0;
 
   for (const segment of segments) {
-    totalConsumedSeconds += await calculateSegmentConsumed(
-      segment,
-      now,
-      policy,
-      holidayRows,
-    );
+    const seconds = liveSegmentSeconds(segment, now, calendar, holidayRows);
+
+    totalConsumedSeconds += seconds;
+
+    if (segment === activeSegment) {
+      activeSegmentConsumedSeconds = seconds;
+    }
   }
-
-  const activeSegment = openSegments[0] ?? null;
-
-  const activeSegmentConsumedSeconds = activeSegment
-    ? await calculateSegmentConsumed(activeSegment, now, policy, holidayRows)
-    : 0;
 
   return {
     totalConsumedSeconds,
-    totalConsumed: Math.floor(totalConsumedSeconds / 60),
+    totalConsumed: toWholeMinutes(totalConsumedSeconds),
 
     activeSegmentConsumedSeconds,
-    activeSegmentConsumed: Math.floor(activeSegmentConsumedSeconds / 60),
+    activeSegmentConsumed: toWholeMinutes(activeSegmentConsumedSeconds),
 
     segments,
     activeSegment,
@@ -149,12 +130,11 @@ async function calculateRuntimeConsumed(runtime, now, policy, tx) {
  * Calculates the actual business-time instant at which the cumulative
  * SLA consumption crossed its resolution target.
  *
- * Closed segments contribute their persisted consumed minutes.
- * Open segments contribute their live business minutes up to `now`.
+ * Closed segments contribute their persisted consumed seconds.
+ * Open segments contribute their live business seconds up to `now`.
  *
  * Returns null when the segment history cannot establish the crossing.
  */
-
 export function calculateBreachTimestamp({
   segments,
   targetMinutes,
@@ -181,16 +161,13 @@ export function calculateBreachTimestamp({
   );
 
   const activeIndex = ordered.findLastIndex((segment) => !segment.ended_at);
-
   const lastIndex = activeIndex >= 0 ? activeIndex : ordered.length - 1;
 
-  const latestSegment = ordered[lastIndex];
+  const matchesCurrentRule = (segment) =>
+    sameKey(segment.duration_value_key, durationValueKey) &&
+    Number(segment.target_minutes) === Number(targetMinutes);
 
-  if (
-    normalize(latestSegment.duration_value_key) !==
-      normalize(durationValueKey) ||
-    Number(latestSegment.target_minutes) !== Number(targetMinutes)
-  ) {
+  if (!matchesCurrentRule(ordered[lastIndex])) {
     return null;
   }
 
@@ -199,16 +176,7 @@ export function calculateBreachTimestamp({
   // severity or target configurations.
   let firstIndex = lastIndex;
 
-  while (firstIndex > 0) {
-    const previous = ordered[firstIndex - 1];
-
-    if (
-      normalize(previous.duration_value_key) !== normalize(durationValueKey) ||
-      Number(previous.target_minutes) !== Number(targetMinutes)
-    ) {
-      break;
-    }
-
+  while (firstIndex > 0 && matchesCurrentRule(ordered[firstIndex - 1])) {
     firstIndex -= 1;
   }
 
@@ -216,24 +184,18 @@ export function calculateBreachTimestamp({
   let consumedBefore = 0;
 
   for (let i = 0; i < firstIndex; i += 1) {
-    consumedBefore += persistedSegmentSeconds(ordered[i]);
+    consumedBefore += segmentConsumedSeconds(ordered[i]);
   }
 
   for (let i = firstIndex; i <= lastIndex; i += 1) {
     const segment = ordered[i];
-
-    const baseline = persistedSegmentSeconds(segment);
-
-    const liveSeconds = segment.ended_at
-      ? 0
-      : calculateBusinessSeconds({
-          startAt: segment.started_at,
-          endAt: now,
-          calendar,
-          holidays: holidayRows,
-        });
-
-    const availableSeconds = baseline + liveSeconds;
+    const baseline = segmentConsumedSeconds(segment);
+    const availableSeconds = liveSegmentSeconds(
+      segment,
+      now,
+      calendar,
+      holidayRows,
+    );
     const requiredSeconds = targetSeconds - consumedBefore;
 
     // The target was already exceeded before this segment began.
@@ -254,17 +216,13 @@ export function calculateBreachTimestamp({
         };
       }
 
-      const requiredLiveSeconds = requiredSeconds - baseline;
-
-      const breachedAt = addBusinessSeconds({
-        startAt: segment.started_at,
-        businessSeconds: requiredLiveSeconds,
-        calendar,
-        holidays: holidayRows,
-      });
-
       return {
-        breachedAt,
+        breachedAt: addBusinessSeconds({
+          startAt: segment.started_at,
+          businessSeconds: requiredSeconds - baseline,
+          calendar,
+          holidays: holidayRows,
+        }),
         elapsedBusinessSecondsAtBreach: targetSeconds,
       };
     }
@@ -328,28 +286,6 @@ async function markBreached(
   );
 }
 
-function sameKey(a, b) {
-  return normalize(a) === normalize(b);
-}
-
-async function currentRule(policy, ticket, tx) {
-  const durationValue = normalize(
-    resolver.getTicketFieldValue(ticket, policy.duration_field_key),
-  );
-
-  if (!durationValue) {
-    return {
-      valueKey: null,
-      rule: null,
-    };
-  }
-
-  return {
-    valueKey: durationValue,
-    rule: await repository.findRule(policy.id, durationValue, tx),
-  };
-}
-
 async function updateRunning(runtime, consumedResult, target, now, tx) {
   return ticketSla.reconcileBreach(
     runtime,
@@ -362,16 +298,22 @@ async function updateRunning(runtime, consumedResult, target, now, tx) {
   );
 }
 
-function holidaySnapshot(runtime) {
-  const values = runtime?.policy_snapshot?.policy?.holidays;
+/**
+ * Evaluates the target after a resume/activation where the crossing moment
+ * cannot be reconstructed: an exceeded target is breached at `now`.
+ */
+async function evaluateAfterRestart(runtime, consumedResult, rule, now, policy, tx) {
+  const target = Number(rule.resolution_minutes);
+  const consumedSeconds = consumedResult.totalConsumedSeconds;
 
-  if (!Array.isArray(values)) {
-    return null;
+  if (consumedSeconds >= target * 60) {
+    return markBreached(runtime, consumedResult, target, now, policy, tx, {
+      breachAt: now,
+      elapsedBusinessSecondsAtBreach: consumedSeconds,
+    });
   }
 
-  return values.map((holiday) => ({
-    holiday_date: holiday,
-  }));
+  return updateRunning(runtime, consumedResult, target, now, tx);
 }
 
 async function ensureActiveBreachedSegment(runtime, policy, now, tx) {
@@ -416,33 +358,50 @@ async function ensureActiveBreachedSegment(runtime, policy, now, tx) {
 
   const closedConsumedSeconds = segments
     .filter((segment) => Boolean(segment.ended_at))
-    .reduce((total, segment) => total + persistedSegmentSeconds(segment), 0);
+    .reduce((total, segment) => total + segmentConsumedSeconds(segment), 0);
 
   const baselineConsumedSeconds = Math.max(
     0,
-    Number(
-      runtime.elapsed_business_seconds ??
-        Number(runtime.elapsed_business_minutes ?? 0) * 60,
-    ) - closedConsumedSeconds,
+    runtimeElapsedSeconds(runtime) - closedConsumedSeconds,
   );
-
-  const startedAt = runtime.last_calculated_at ?? now;
 
   await repository.createSegment(
     {
       ticketSlaId: runtime.id,
       runNumber: runtime.run_number,
-      startedAt,
+      startedAt: runtime.last_calculated_at ?? now,
       triggerValueKey,
       durationValueKey,
       targetMinutes,
-      consumedMinutes: Math.floor(baselineConsumedSeconds / 60),
-
+      consumedMinutes: toWholeMinutes(baselineConsumedSeconds),
       consumedBusinessSeconds: baselineConsumedSeconds,
       status: SLA_STATUS.BREACHED,
     },
     tx,
   );
+}
+
+/**
+ * When the ticket no longer matches the runtime's policy trigger but now
+ * qualifies under a different policy, the current run is stopped and a new
+ * run starts under that policy. Returns null when no switch applies.
+ */
+async function switchPolicyIfQualified(runtime, ticket, policy, consumedResult, now, tx) {
+  const nextPolicy = await resolver.resolve(ticket, now, tx);
+
+  if (!nextPolicy || nextPolicy.id === policy.id) {
+    return null;
+  }
+
+  const { rule } = await resolver.resolveRule(nextPolicy, ticket, tx);
+
+  if (!isTrackableRule(rule)) {
+    return null;
+  }
+
+  await ticketSla.stop(runtime, now, consumedResult, tx, "POLICY_CHANGED");
+
+  return ticketSla.activate(ticket, nextPolicy, rule, now, tx);
 }
 
 export async function syncTicketInTransaction(
@@ -469,7 +428,6 @@ export async function syncTicketInTransaction(
       return runtime;
     }
 
-    // Resolve eligibility using the ticket's current field values.
     const policy = await resolver.resolve(ticket, now, tx);
 
     if (!policy) {
@@ -478,12 +436,7 @@ export async function syncTicketInTransaction(
 
     const { rule } = await resolver.resolveRule(policy, ticket, tx);
 
-    if (
-      !rule ||
-      !rule.is_enabled ||
-      rule.resolution_minutes == null ||
-      Number(rule.resolution_minutes) < 1
-    ) {
+    if (!isTrackableRule(rule)) {
       return runtime;
     }
 
@@ -514,8 +467,8 @@ export async function syncTicketInTransaction(
     const consumedResult = policy
       ? await calculateRuntimeConsumed(runtime, now, policy, tx)
       : {
-          totalConsumed: Number(runtime.elapsed_business_minutes ?? 0),
-          activeSegmentConsumed: 0,
+          totalConsumedSeconds: runtimeElapsedSeconds(runtime),
+          activeSegmentConsumedSeconds: 0,
         };
 
     return ticketSla.complete(
@@ -541,8 +494,8 @@ export async function syncTicketInTransaction(
 
     const { valueKey, rule } = await resolver.resolveRule(policy, ticket, tx);
 
-    if (!rule || !rule.is_enabled || rule.resolution_minutes == null) {
-      return ticketSla.setNotTracked(ticket, policy, valueKey, tx);
+    if (!isTrackableRule(rule)) {
+      return ticketSla.setNotTracked(ticket, policy, valueKey, tx, { now });
     }
 
     const created = await ticketSla.activate(ticket, policy, rule, now, tx);
@@ -551,10 +504,7 @@ export async function syncTicketInTransaction(
       return ticketSla.complete(
         created,
         now,
-        {
-          totalConsumed: 0,
-          activeSegmentConsumed: 0,
-        },
+        { totalConsumedSeconds: 0, activeSegmentConsumedSeconds: 0 },
         tx,
         "RESOLVED",
       );
@@ -584,8 +534,6 @@ export async function syncTicketInTransaction(
 
   const consumedSeconds = consumedResult.totalConsumedSeconds;
 
-  const consumed = Math.floor(consumedSeconds / 60);
-
   // Resolution/closure takes precedence over breach evaluation.
   if (resolved(ticket)) {
     return ticketSla.complete(runtime, now, consumedResult, tx, "RESOLVED");
@@ -595,30 +543,32 @@ export async function syncTicketInTransaction(
     resolver.getTicketFieldValue(ticket, policy.trigger_field_key),
   );
 
-  const activatedTriggerValue = normalize(runtime.activation_field_value_key);
+  // A trigger change moves the ticket to another qualifying policy, or
+  // pauses the SLA (even if it has already breached).
+  if (!sameKey(currentTriggerValue, runtime.activation_field_value_key)) {
+    const switched = await switchPolicyIfQualified(
+      runtime,
+      ticket,
+      policy,
+      consumedResult,
+      now,
+      tx,
+    );
 
-  // A trigger change pauses the SLA even if it has already breached.
-  if (!sameKey(currentTriggerValue, activatedTriggerValue)) {
-    return ticketSla.pause(runtime, now, consumedResult, tx);
+    return switched ?? ticketSla.pause(runtime, now, consumedResult, tx);
   }
 
-  const { valueKey, rule } = await currentRule(policy, ticket, tx);
+  const { valueKey, rule } = await resolver.resolveRule(policy, ticket, tx);
 
-  if (!rule || !rule.is_enabled || rule.resolution_minutes == null) {
+  if (!isTrackableRule(rule)) {
     return ticketSla.setNotTracked(ticket, policy, valueKey, tx, {
-      preserveElapsed: consumed,
+      preserveElapsed: toWholeMinutes(consumedSeconds),
       totalConsumedSeconds: consumedSeconds,
-
       activeSegmentConsumed: consumedResult.activeSegmentConsumed,
-
       activeSegmentConsumedSeconds: consumedResult.activeSegmentConsumedSeconds,
-
       now,
     });
   }
-
-  const currentDurationValue = normalize(valueKey);
-  const runtimeDurationValue = normalize(runtime.duration_field_value_key);
 
   if (runtime.status === SLA_STATUS.PAUSED) {
     const resumed = await ticketSla.resume(
@@ -630,47 +580,24 @@ export async function syncTicketInTransaction(
       tx,
     );
 
-    const target = Number(rule.resolution_minutes);
-    const targetSeconds = target * 60;
-
-    if (consumedSeconds >= targetSeconds) {
-      return markBreached(resumed, consumedResult, target, now, policy, tx, {
-        breachAt: now,
-        elapsedBusinessSecondsAtBreach: consumedSeconds,
-      });
-    }
-
-    return updateRunning(resumed, consumedResult, target, now, tx);
+    return evaluateAfterRestart(resumed, consumedResult, rule, now, policy, tx);
   }
 
   if (runtime.status === SLA_STATUS.NOT_TRACKED) {
     const activated = await ticketSla.activate(ticket, policy, rule, now, tx);
 
-    const target = Number(rule.resolution_minutes);
-
-    if (consumedSeconds >= target * 60) {
-      return markBreached(activated, consumedResult, target, now, policy, tx, {
-        breachAt: now,
-        elapsedBusinessSecondsAtBreach: consumedSeconds,
-      });
-    }
-
-    return updateRunning(activated, consumedResult, target, now, tx);
+    return evaluateAfterRestart(activated, consumedResult, rule, now, policy, tx);
   }
-
-  /*
-   * A duration-field change creates a new segment.
-   * Previously consumed business time remains part of the run.
-   */
 
   /*
    * A new segment is required when either:
    * 1. The severity/duration value changes.
    * 2. The configured resolution target changes.
+   * Previously consumed business time remains part of the run.
    */
   const durationValueChanged = !sameKey(
-    currentDurationValue,
-    runtimeDurationValue,
+    valueKey,
+    runtime.duration_field_value_key,
   );
 
   const targetValueChanged =
@@ -688,7 +615,7 @@ export async function syncTicketInTransaction(
         ticket,
         policy,
         rule,
-        durationValueKey: currentDurationValue,
+        durationValueKey: normalize(valueKey),
         endReason: durationValueChanged
           ? "SEVERITY_CHANGED"
           : "DURATION_RULE_CHANGED",
@@ -704,9 +631,7 @@ export async function syncTicketInTransaction(
     currentRuntime.target_resolution_minutes ?? rule.resolution_minutes,
   );
 
-  const targetSeconds = target * 60;
-
-  if (consumedSeconds >= targetSeconds) {
+  if (consumedSeconds >= target * 60) {
     return markBreached(
       currentRuntime,
       consumedResult,
@@ -730,23 +655,13 @@ export async function syncTicket(
   ticketId,
   { now = new Date(), tx = null } = {},
 ) {
-  if (tx) {
-    await repository.lockTicketForUpdate(ticketId, tx);
-
-    return syncTicketInTransaction(ticketId, {
-      now,
-      tx,
-    });
-  }
-
-  return executeTransaction(async (transaction) => {
+  const run = async (transaction) => {
     await repository.lockTicketForUpdate(ticketId, transaction);
 
-    return syncTicketInTransaction(ticketId, {
-      now,
-      tx: transaction,
-    });
-  });
+    return syncTicketInTransaction(ticketId, { now, tx: transaction });
+  };
+
+  return tx ? run(tx) : executeTransaction(run);
 }
 
 export async function preview({

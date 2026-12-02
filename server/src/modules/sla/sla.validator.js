@@ -6,7 +6,10 @@ const code = z
   .trim()
   .min(1)
   .max(100)
-  .regex(/^[a-z0-9][a-z0-9_-]*$/);
+  .regex(
+    /^[a-z][a-z0-9_-]*$/,
+    "Code must start with a letter and use lowercase letters, numbers, _ or -.",
+  );
 const name = z.string().trim().min(1).max(150);
 const fieldKey = z
   .string()
@@ -15,6 +18,34 @@ const fieldKey = z
   .max(100)
   .regex(/^[a-z][a-z0-9_]*$/);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+// "24:00" marks a working window that runs until midnight.
+const endTime = z.string().regex(/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/);
+
+/**
+ * Builds a create schema: `shape` plus default values for omitted fields.
+ */
+function createSchemaOf(shape, defaults = {}) {
+  return z.object(
+    Object.fromEntries(
+      Object.entries(shape).map(([key, schema]) => [
+        key,
+        Object.hasOwn(defaults, key) ? schema.default(defaults[key]) : schema,
+      ]),
+    ),
+  );
+}
+
+/**
+ * Builds a PATCH schema: every field optional, no defaults (Zod 4 would
+ * otherwise apply create defaults inside .partial() and silently overwrite
+ * stored values), and at least one field required.
+ */
+function updateSchemaOf(shape) {
+  return z
+    .object(shape)
+    .partial()
+    .refine((v) => Object.keys(v).length > 0, "At least one field is required.");
+}
 
 export const uuidParamSchema = z.object({ id: uuid });
 export const ticketSlaParamSchema = z.object({ ticketId: uuid });
@@ -40,21 +71,39 @@ export const policyParamSchema = z.object({
 export const holidayListQuerySchema = z.object({
   year: z.coerce.number().int().min(2000).max(2200).optional(),
 });
-export const createCalendarSchema = z.object({
+
+// ---------------------------------------------------------------------------
+// Calendars
+// ---------------------------------------------------------------------------
+
+const calendarShape = {
   code,
   name,
-  timezone: z.string().trim().min(1).max(100).default("Asia/Kolkata"),
-  businessHoursPerDay: z.number().positive().max(24).default(8),
-  workdayStartTime: time.default("09:00"),
-  workdayEndTime: time.default("17:00"),
-  includeSaturday: z.boolean().default(false),
-  includeSunday: z.boolean().default(false),
-  isActive: z.boolean().default(true),
+  timezone: z.string().trim().min(1).max(100),
+  businessHoursPerDay: z.number().positive().max(24),
+  workdayStartTime: time,
+  workdayEndTime: endTime,
+  includeSaturday: z.boolean(),
+  includeSunday: z.boolean(),
+  isActive: z.boolean(),
+};
+
+export const createCalendarSchema = createSchemaOf(calendarShape, {
+  timezone: "Asia/Kolkata",
+  businessHoursPerDay: 8,
+  workdayStartTime: "09:00",
+  workdayEndTime: "17:00",
+  includeSaturday: false,
+  includeSunday: false,
+  isActive: true,
 });
-export const updateCalendarSchema = createCalendarSchema
-  .partial()
-  .refine((v) => Object.keys(v).length > 0, "At least one field is required.");
-export const createPolicySchema = z.object({
+export const updateCalendarSchema = updateSchemaOf(calendarShape);
+
+// ---------------------------------------------------------------------------
+// Policies
+// ---------------------------------------------------------------------------
+
+const policyShape = {
   code,
   name,
   description: z.string().trim().max(5000).nullable().optional(),
@@ -62,14 +111,16 @@ export const createPolicySchema = z.object({
   triggerValueKey: z.string().trim().min(1).max(100),
   durationFieldKey: fieldKey,
   calendarId: uuid,
-  priority: z.number().int().min(0).default(100),
+  priority: z.number().int().min(0),
   effectiveFrom: z.string().datetime({ offset: true }).optional(),
   effectiveTo: z.string().datetime({ offset: true }).nullable().optional(),
-  isActive: z.boolean().default(true),
-});
-export const updatePolicySchema = createPolicySchema
-  .partial()
-  .refine((v) => Object.keys(v).length > 0, "At least one field is required.");
+  isActive: z.boolean(),
+};
+
+const POLICY_DEFAULTS = Object.freeze({ priority: 100, isActive: true });
+
+export const createPolicySchema = createSchemaOf(policyShape, POLICY_DEFAULTS);
+export const updatePolicySchema = updateSchemaOf(policyShape);
 
 const policyConfigurationRuleSchema = z.object({
   id: uuid.optional(),
@@ -78,44 +129,78 @@ const policyConfigurationRuleSchema = z.object({
   isEnabled: z.boolean(),
 });
 
+const policyConfigurationRules = z
+  .array(policyConfigurationRuleSchema)
+  .default([])
+  .superRefine((rules, ctx) => {
+    const seen = new Set();
+
+    rules.forEach((rule, index) => {
+      const key = rule.fieldValueKey.trim().toLowerCase();
+
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "fieldValueKey"],
+          message: `Duplicate SLA rule value: ${key}`,
+        });
+      }
+
+      seen.add(key);
+    });
+  });
+
+/** Create: unspecified optional fields receive their defaults. */
 export const policyConfigurationSchema = createPolicySchema.extend({
-  rules: z
-    .array(policyConfigurationRuleSchema)
-    .default([])
-    .superRefine((rules, ctx) => {
-      const seen = new Set();
-
-      rules.forEach((rule, index) => {
-        const key = rule.fieldValueKey.trim().toLowerCase();
-
-        if (seen.has(key)) {
-          ctx.addIssue({
-            code: "custom",
-            path: [index, "fieldValueKey"],
-            message: `Duplicate SLA rule value: ${key}`,
-          });
-        }
-
-        seen.add(key);
-      });
-    }),
+  rules: policyConfigurationRules,
 });
-export const createRuleSchema = z.object({
+
+/**
+ * Update (PUT): the identity, trigger, duration and calendar are required as
+ * on create; priority and isActive are optional without defaults, so
+ * omitting them keeps the stored values (a deactivated policy is not
+ * silently reactivated).
+ */
+export const policyConfigurationUpdateSchema = z
+  .object(policyShape)
+  .extend({
+    priority: policyShape.priority.optional(),
+    isActive: policyShape.isActive.optional(),
+    rules: policyConfigurationRules,
+  });
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+const ruleShape = {
   fieldValueKey: z.string().trim().min(1).max(100),
   resolutionMinutes: z.number().int().min(1).nullable(),
-  isEnabled: z.boolean().default(true),
-});
-export const updateRuleSchema = createRuleSchema
-  .partial()
-  .refine((v) => Object.keys(v).length > 0, "At least one field is required.");
-export const createHolidaySchema = z.object({
+  isEnabled: z.boolean(),
+};
+
+export const createRuleSchema = createSchemaOf(ruleShape, { isEnabled: true });
+export const updateRuleSchema = updateSchemaOf(ruleShape);
+
+// ---------------------------------------------------------------------------
+// Holidays
+// ---------------------------------------------------------------------------
+
+const holidayShape = {
   holidayDate: z.string().date(),
   name: z.string().trim().min(1).max(200),
-  isActive: z.boolean().default(true),
+  isActive: z.boolean(),
+};
+
+export const createHolidaySchema = createSchemaOf(holidayShape, {
+  isActive: true,
 });
-export const updateHolidaySchema = createHolidaySchema
-  .partial()
-  .refine((v) => Object.keys(v).length > 0, "At least one field is required.");
+export const updateHolidaySchema = updateSchemaOf(holidayShape);
+
+// ---------------------------------------------------------------------------
+// Preview and import
+// ---------------------------------------------------------------------------
+
 export const previewSchema = z.object({
   startAt: z.string().datetime({ offset: true }),
   durationMinutes: z.number().int().min(1),
@@ -139,6 +224,7 @@ export default Object.freeze({
   createPolicySchema,
   updatePolicySchema,
   policyConfigurationSchema,
+  policyConfigurationUpdateSchema,
   createRuleSchema,
   updateRuleSchema,
   createHolidaySchema,

@@ -12,6 +12,9 @@ import {
 
 import { AuthContext } from "../../../context/AuthContextValue";
 import { PERMISSIONS } from "../../../config/permission.config";
+import { useNotification } from "../../../components/feedback";
+import ConfirmationDialog from "../../../components/feedback/ConfirmationDialog";
+import { getApiErrorMessage } from "../../../services/api/apiError";
 import slaApi from "../../sla/services/sla.api";
 
 import ReportTypeSelector from "../components/ReportTypeSelector";
@@ -47,6 +50,11 @@ export default function ReportsPage() {
   const auth = useContext(AuthContext);
   const canGenerate = auth?.hasPermission?.(PERMISSIONS.REPORTS_GENERATE);
   const canDownload = auth?.hasPermission?.(PERMISSIONS.REPORTS_DOWNLOAD);
+  const canDelete = auth?.hasPermission?.(PERMISSIONS.REPORTS_DELETE);
+  const { success: notifySuccess, error: notifyError } = useNotification();
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deletedRunId, setDeletedRunId] = useState(null);
 
   const {
     data: definitions,
@@ -170,6 +178,36 @@ export default function ReportsPage() {
     createDownload(artifact.blob, artifact.fileName);
   }
 
+  async function handleConfirmDelete() {
+    if (!canDelete || !pendingDelete) return;
+
+    setDeleting(true);
+    try {
+      await reportsApi.deleteRun(pendingDelete.id);
+      notifySuccess(`Report ${pendingDelete.report_id} deleted.`);
+      setDeletedRunId(pendingDelete.id);
+
+      // Drop any on-screen reference to the deleted report.
+      if (runDetails?.id === pendingDelete.id) {
+        setDetailsOpen(false);
+        setRunDetails(null);
+      }
+
+      // Deleting the only row of a later page would leave an empty page.
+      if (rows.length === 1 && historyPage > 1) {
+        setHistoryPage((page) => page - 1);
+      } else {
+        reload();
+      }
+
+      setPendingDelete(null);
+    } catch (error) {
+      notifyError(getApiErrorMessage(error, "Unable to delete the report."));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function handleView(runId) {
     const details = await reportsApi.getRun(runId);
     setRunDetails(details);
@@ -258,7 +296,12 @@ export default function ReportsPage() {
             </Alert>
           )}
           <ReportPreview data={preview} loading={previewLoading} />
-          <ReportStatus run={runDetails || generationRun} />
+          <ReportStatus
+            run={
+              runDetails ||
+              (generationRun?.id === deletedRunId ? null : generationRun)
+            }
+          />
         </Stack>
       </Paper>
 
@@ -274,11 +317,14 @@ export default function ReportsPage() {
             rows={rows}
             loading={historyLoading}
             meta={meta}
+            pageSize={REPORT_CONFIG.pageSize}
             onPageChange={setHistoryPage}
             onRefresh={reload}
             onView={handleView}
             onDownload={handleDownload}
+            onDelete={setPendingDelete}
             canDownload={canDownload}
+            canDelete={canDelete}
           />
         </Stack>
       </Paper>
@@ -287,6 +333,21 @@ export default function ReportsPage() {
         run={runDetails}
         open={detailsOpen}
         onClose={() => setDetailsOpen(false)}
+      />
+
+      <ConfirmationDialog
+        open={Boolean(pendingDelete)}
+        title="Delete report?"
+        message={
+          pendingDelete
+            ? `Report ${pendingDelete.report_id} and its PDF and Excel files will be permanently deleted. This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete"
+        confirmColor="error"
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setPendingDelete(null)}
       />
     </Box>
   );

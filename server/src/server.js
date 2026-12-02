@@ -30,7 +30,6 @@ import database from "./database/postgres.js";
 import registerGracefulShutdown from "./utils/gracefulShutdown.js";
 import registerProcessHandlers from "./utils/processHandlers.js";
 import logStartup from "./utils/startupLogger.js";
-// import slaMaintenanceJob from "./modules/sla/slaMaintenance.job.js";
 import {
   startReportGenerationJob,
   stopReportGenerationJob,
@@ -50,14 +49,6 @@ async function bootstrap() {
      */
     await database.initialize();
 
-    /**
-     * --------------------------------------------------------------------
-     * SLA maintenance job
-     * --------------------------------------------------------------------
-     */
-
-    // slaMaintenanceJob.startSlaMaintenanceJob();
-
     startReportGenerationJob();
 
     /**
@@ -76,10 +67,6 @@ async function bootstrap() {
       server,
       logger,
       cleanupTasks: [
-        // {
-        //   name: "SLA Maintenance Worker",
-        //   handler: slaMaintenanceJob.stopSlaMaintenanceJob,
-        // },
         {
           name: "Report Generation Worker",
           handler: stopReportGenerationJob,

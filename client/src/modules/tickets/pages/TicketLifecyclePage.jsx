@@ -697,7 +697,7 @@ export default function TicketLifecyclePage() {
         }
       />
 
-      <TicketSlaCard ticketId={ticketId} />
+      <TicketSlaCard ticketId={ticketId} refreshKey={ticket?.updatedAt ?? null} />
 
       {error ? <Alert severity="error">{error}</Alert> : null}
 

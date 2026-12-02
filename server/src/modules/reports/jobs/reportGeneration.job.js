@@ -2,15 +2,46 @@ import reportsConfig from "../reports.config.js";
 import service from "../reports.service.js";
 import repository from "../reports.repository.js";
 import logger from "../../../config/logger.js";
+import { REPORT_ERROR_CODES } from "../reports.constants.js";
 
 const MAX_POLL_MS = 60 * 60 * 1000;
 const MIN_POLL_MS = 250;
+const STALE_SWEEP_INTERVAL_MS = 60 * 1000;
 
 let timer = null;
 let workerPromise = null;
 let state = "stopped";
 let stopPromise = null;
 let generation = 0;
+let lastStaleSweepAt = 0;
+
+/**
+ * Fails runs abandoned in PROCESSING (worker crash, deploy, kill -9), at most
+ * once a minute. Errors are logged and never block queue processing.
+ */
+async function failAbandonedRuns() {
+  const now = Date.now();
+  if (now - lastStaleSweepAt < STALE_SWEEP_INTERVAL_MS) return;
+  lastStaleSweepAt = now;
+
+  try {
+    const failed = await repository.failStaleRuns({
+      olderThanMs: reportsConfig.processingTimeoutMs,
+      errorCode: REPORT_ERROR_CODES.WORKER_INTERRUPTED,
+      errorMessage: "Report generation was interrupted. Please generate the report again.",
+    });
+
+    for (const run of failed) {
+      logger.warn("report_stale_run_failed", {
+        reportRunId: run.id,
+        reportId: run.report_id,
+        reportCode: run.report_code,
+      });
+    }
+  } catch (error) {
+    logger.error("report_stale_run_sweep_failed", { error: error?.message });
+  }
+}
 
 function pollInterval() {
   const value = reportsConfig.workerPollMs;
@@ -27,6 +58,8 @@ async function processQueue() {
   if (workerPromise) return workerPromise;
 
   workerPromise = (async () => {
+    await failAbandonedRuns();
+
     // Bounded fetch: the durable queue remains in PostgreSQL. Do not build an
     // unbounded in-memory queue, and never trust enqueue events as persistence.
     const ids = await repository.listQueuedRunIds(10);

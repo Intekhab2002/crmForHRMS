@@ -246,7 +246,15 @@ export function buildExceptions(
     }
   }
 
-  return rows;
+  // Segment and episode exceptions only know the ticket id; give every row
+  // the business ticket number so reports never fall back to a database id.
+  const ticketNumberById = new Map(runs.map((run) => [run.ticket_id, run.ticket_number]));
+
+  return rows.map((row) =>
+    row.ticketNumber
+      ? row
+      : { ...row, ticketNumber: ticketNumberById.get(row.ticketId) ?? null },
+  );
 }
 
 function exception(run, code, message) {
