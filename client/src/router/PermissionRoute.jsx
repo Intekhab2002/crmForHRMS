@@ -1,4 +1,3 @@
-
 import { Navigate, Outlet } from "react-router";
 import { useAuth } from "../context/useAuth";
 
@@ -8,11 +7,7 @@ export default function PermissionRoute({
   allPermissions,
   children,
 }) {
-  const {
-    hasPermission,
-    hasAnyPermission,
-    hasAllPermissions,
-  } = useAuth();
+  const { hasPermission, hasAnyPermission, hasAllPermissions } = useAuth();
 
   const allowed =
     (!permission || hasPermission(permission)) &&
@@ -20,7 +15,7 @@ export default function PermissionRoute({
     (!allPermissions?.length || hasAllPermissions(allPermissions));
 
   return allowed ? (
-    children ?? <Outlet />
+    (children ?? <Outlet />)
   ) : (
     <Navigate to="/forbidden" replace />
   );

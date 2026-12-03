@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
-import { Alert, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import {
+  Alert,
+  Button,
+  CircularProgress,
+  Stack,
+  Typography,
+} from "@mui/material";
 
 import { useAuth } from "../context/useAuth";
 import { AUTH_CONFIG } from "../config/auth.config";
@@ -31,8 +37,8 @@ function SessionUnavailable({ onRetry, onSignOut }) {
         Unable to reach the server
       </Typography>
       <Alert severity="warning" sx={{ maxWidth: 480 }}>
-        Your session is still saved. Check your connection or that the server
-        is running, then try again.
+        Your session is still saved. Check your connection or that the server is
+        running, then try again.
       </Alert>
       <Stack direction="row" spacing={1}>
         <Button variant="contained" onClick={retry} disabled={retrying}>
@@ -47,8 +53,13 @@ function SessionUnavailable({ onRetry, onSignOut }) {
 }
 
 export default function ProtectedRoute({ children }) {
-  const { isInitializing, isAuthenticated, isUnavailable, restoreSession, logout } =
-    useAuth();
+  const {
+    isInitializing,
+    isAuthenticated,
+    isUnavailable,
+    restoreSession,
+    logout,
+  } = useAuth();
 
   const location = useLocation();
 
@@ -72,11 +83,7 @@ export default function ProtectedRoute({ children }) {
 
   if (!isAuthenticated) {
     return (
-      <Navigate
-        to={AUTH_CONFIG.loginPath}
-        replace
-        state={{ from: location }}
-      />
+      <Navigate to={AUTH_CONFIG.loginPath} replace state={{ from: location }} />
     );
   }
 

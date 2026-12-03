@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router";
 
 import {
   Button,
@@ -31,9 +32,6 @@ import {
 import RoleTable from "../components/RoleTable";
 // Secondary views load on demand so the initial page bundle stays small.
 const RoleFormDialog = lazy(() => import("../components/RoleFormDialog"));
-const RolePermissionMatrix = lazy(
-  () => import("../components/RolePermissionMatrix"),
-);
 const RoleAssignedUsers = lazy(() => import("../components/RoleAssignedUsers"));
 import PageHeader from "../../../components/page/PageHeader";
 import {
@@ -42,7 +40,16 @@ import {
   getPaginationMeta,
 } from "../../../utils/pagination";
 
+import { rememberRoleListSearch } from "../utils/roleListLocation";
+
 const DEFAULT_PAGE_SIZE = 20;
+const PAGE_SIZE_OPTIONS = [20, 50, 100];
+
+/** Positive integer from a query parameter, or the fallback. */
+function readPositiveInt(value, fallback) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
 
 // Card that fills the remaining page height so the grid can grow with it.
 const FILL_SX = {
@@ -87,9 +94,44 @@ export default function RoleManagementPage() {
 
   const canDelete = hasPermission(PERMISSIONS.ROLE_DELETE);
 
-  const [searchInput, setSearchInput] = useState("");
+  /*
+   * Page, page size and search live in the URL (?page=2&limit=50&search=x),
+   * so the view survives reloads, can be shared, and is restored when coming
+   * back from a nested screen such as /roles/:roleId/permissions.
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
 
-  const [search, setSearch] = useState("");
+  const search = (searchParams.get("search") ?? "").trim();
+  const limitParam = readPositiveInt(
+    searchParams.get("limit"),
+    DEFAULT_PAGE_SIZE,
+  );
+  const paginationModel = {
+    page: readPositiveInt(searchParams.get("page"), 1) - 1,
+    pageSize: PAGE_SIZE_OPTIONS.includes(limitParam)
+      ? limitParam
+      : DEFAULT_PAGE_SIZE,
+  };
+
+  const updateListParams = ({ page, pageSize, search: nextSearch }) => {
+    const next = new URLSearchParams();
+    if (page > 0) next.set("page", String(page + 1));
+    if (pageSize !== DEFAULT_PAGE_SIZE) next.set("limit", String(pageSize));
+    if (nextSearch) next.set("search", nextSearch);
+    // Replace: paging and searching should not fill the Back history.
+    setSearchParams(next, { replace: true });
+  };
+
+  const setPaginationModel = (model) =>
+    updateListParams({ page: model.page, pageSize: model.pageSize, search });
+
+  // Remember the list view for screens nested under /roles.
+  useEffect(() => {
+    rememberRoleListSearch(location.search);
+  }, [location.search]);
+
+  const [searchInput, setSearchInput] = useState(search);
 
   const [requestVersion, setRequestVersion] = useState(0);
 
@@ -98,11 +140,6 @@ export default function RoleManagementPage() {
     paramsKey: null,
     roles: [],
     pagination: EMPTY_PAGINATION,
-  });
-
-  const [paginationModel, setPaginationModel] = useState({
-    page: 0,
-    pageSize: DEFAULT_PAGE_SIZE,
   });
 
   const paramsKey = JSON.stringify({
@@ -131,7 +168,12 @@ export default function RoleManagementPage() {
   // Mount the lazy form dialog after its first open, then keep it mounted.
   const [formRequested, setFormRequested] = useState(false);
 
-  const [matrixRole, setMatrixRole] = useState(null);
+  /**
+   * aria-label of the table button to focus when the list shows again: the
+   * one that opened the users view, or the Permissions button of the role
+   * whose nested permissions screen we are returning from.
+   */
+  const returnFocusLabel = useRef(location.state?.focusAction ?? null);
 
   const [usersRole, setUsersRole] = useState(null);
 
@@ -196,22 +238,16 @@ export default function RoleManagementPage() {
   ]);
 
   const handleSearch = () => {
-    setSearch(searchInput.trim());
-
-    setPaginationModel((current) => ({
-      ...current,
+    updateListParams({
       page: 0,
-    }));
+      pageSize: paginationModel.pageSize,
+      search: searchInput.trim(),
+    });
   };
 
   const handleReset = () => {
     setSearchInput("");
-    setSearch("");
-
-    setPaginationModel({
-      page: 0,
-      pageSize: DEFAULT_PAGE_SIZE,
-    });
+    updateListParams({ page: 0, pageSize: DEFAULT_PAGE_SIZE, search: "" });
   };
 
   const handleCreate = () => {
@@ -349,27 +385,41 @@ export default function RoleManagementPage() {
     }
   };
 
-  const handlePermissions = (role) => {
-    if (!canUpdate) {
-      return;
-    }
-
-    if (!canManageRole(role, currentUserIsDeveloper)) {
-      return;
-    }
-
-    setMatrixRole(role);
-    setUsersRole(null);
-  };
-
   const handleUsers = (role) => {
+    returnFocusLabel.current = `Users assigned to ${role.name ?? role.code}`;
     setUsersRole(role);
-    setMatrixRole(null);
   };
 
   const hasSearch = Boolean(search);
 
-  const showList = !matrixRole && !usersRole;
+  const showList = !usersRole;
+
+  // When a detail view closes, return focus to the button that opened it
+  // (WCAG 2.4.3), instead of dropping it to the top of the document. The
+  // table re-mounts lazily, so wait a few frames for the button to appear.
+  useEffect(() => {
+    if (!showList || !returnFocusLabel.current) return undefined;
+
+    const label = returnFocusLabel.current;
+    returnFocusLabel.current = null;
+    let frame = 0;
+    let handle;
+
+    const tryFocus = () => {
+      const target = document.querySelector(
+        `[aria-label="${CSS.escape(label)}"]`,
+      );
+      if (target) {
+        target.focus();
+      } else if (frame < 60) {
+        frame += 1;
+        handle = window.requestAnimationFrame(tryFocus);
+      }
+    };
+
+    handle = window.requestAnimationFrame(tryFocus);
+    return () => window.cancelAnimationFrame(handle);
+  }, [showList]);
 
   return (
     <Stack spacing={3} sx={{ flex: 1, minHeight: 0 }}>
@@ -390,20 +440,7 @@ export default function RoleManagementPage() {
         }
       />
 
-      {matrixRole ? (
-        <Suspense
-          fallback={<LinearProgress aria-label="Loading permissions" />}
-        >
-          <RolePermissionMatrix
-            role={matrixRole}
-            open
-            onClose={() => setMatrixRole(null)}
-            canEdit={
-              canUpdate && canManageRole(matrixRole, currentUserIsDeveloper)
-            }
-          />
-        </Suspense>
-      ) : usersRole ? (
+      {usersRole ? (
         <Suspense
           fallback={<LinearProgress aria-label="Loading assigned users" />}
         >
@@ -464,7 +501,6 @@ export default function RoleManagementPage() {
                 onPaginationModelChange={setPaginationModel}
                 onEdit={handleEdit}
                 onDelete={handleDelete}
-                onPermissions={handlePermissions}
                 onUsers={handleUsers}
                 canUpdate={canUpdate}
                 canDelete={canDelete}

@@ -23,6 +23,7 @@ import {
   DashboardPage,
   UserManagementPage,
   RoleManagementPage,
+  RolePermissionsPage,
   PublicTicketStatusPage,
   TicketsListPage,
   TicketCreatePage,
@@ -67,6 +68,7 @@ const COMPONENTS = Object.freeze({
 
   users: UserManagementPage,
   roles: RoleManagementPage,
+  rolePermissions: RolePermissionsPage,
 
   publicTicketStatus: PublicTicketStatusPage,
   ticketsList: TicketsListPage,

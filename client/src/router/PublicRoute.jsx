@@ -1,4 +1,3 @@
-
 import { Navigate, Outlet } from "react-router";
 import { CircularProgress, Stack } from "@mui/material";
 import { useAuth } from "../context/useAuth";
@@ -9,11 +8,7 @@ export default function PublicRoute() {
 
   if (isInitializing) {
     return (
-      <Stack
-        alignItems="center"
-        justifyContent="center"
-        minHeight="100vh"
-      >
+      <Stack alignItems="center" justifyContent="center" minHeight="100vh">
         <CircularProgress />
       </Stack>
     );

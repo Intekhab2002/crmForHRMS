@@ -17,6 +17,9 @@ export const UserManagementPage = lazy(
 export const RoleManagementPage = lazy(
   () => import("../modules/roles/pages/RoleManagementPage"),
 );
+export const RolePermissionsPage = lazy(
+  () => import("../modules/roles/pages/RolePermissionsPage"),
+);
 
 export const PublicTicketStatusPage = lazy(
   () => import("../modules/tickets/pages/PublicTicketStatusPage"),

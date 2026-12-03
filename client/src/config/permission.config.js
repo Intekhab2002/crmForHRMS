@@ -116,6 +116,18 @@ const PERMISSION_RESOURCE_CONFIG = Object.freeze({
   report: Object.freeze({
     label: "Reports",
   }),
+
+  reports: Object.freeze({
+    label: "Reports",
+  }),
+
+  option: Object.freeze({
+    label: "Ticket Options",
+  }),
+
+  organization: Object.freeze({
+    label: "Organizations",
+  }),
 });
 
 export { PERMISSION_RESOURCE_CONFIG };

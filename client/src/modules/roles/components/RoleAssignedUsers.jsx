@@ -1,8 +1,6 @@
 import {
   Box,
   Button,
-  Card,
-  CardContent,
   Chip,
   CircularProgress,
   Divider,
@@ -10,15 +8,22 @@ import {
   Typography,
 } from "@mui/material";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { roleService } from "../services/role.service";
 import { useNotification } from "../../../components/feedback";
+import ScrollPanel from "../../../components/layout/ScrollPanel";
 
 export default function RoleAssignedUsers({ role, open, onClose }) {
   const [users, setUsers] = useState([]);
   const notification = useNotification();
   const [loading, setLoading] = useState(false);
+  const headingRef = useRef(null);
+
+  // Move focus to the new content when the view opens.
+  useEffect(() => {
+    if (open) headingRef.current?.focus();
+  }, [open, role?.id]);
 
   useEffect(() => {
     if (!open || !role?.id) {
@@ -69,74 +74,84 @@ export default function RoleAssignedUsers({ role, open, onClose }) {
     return null;
   }
 
+  const roleLabel = role?.name ?? role?.code ?? "this role";
+
   return (
-    <Card>
-      <CardContent>
-        <Stack spacing={2}>
-          <Stack
-            direction="row"
-            justifyContent="space-between"
-            alignItems="center"
-          >
-            <Stack>
-              <Typography variant="h6" fontWeight={700}>
-                Assigned Users
-              </Typography>
+    <ScrollPanel
+      minHeight={360}
+      bodyLabel={`Users assigned to ${roleLabel}`}
+      header={
+        <Stack
+          direction="row"
+          justifyContent="space-between"
+          alignItems="center"
+          spacing={1.5}
+        >
+          <Stack sx={{ minWidth: 0 }}>
+            <Typography
+              ref={headingRef}
+              tabIndex={-1}
+              variant="h6"
+              component="h2"
+              fontWeight={700}
+              sx={{ outline: "none" }}
+            >
+              Assigned Users
+            </Typography>
 
-              <Typography color="text.secondary">
-                {role?.name ?? role?.code}
-              </Typography>
-            </Stack>
+            <Typography color="text.secondary" noWrap>
+              {roleLabel}
+            </Typography>
+          </Stack>
 
+          <Stack direction="row" spacing={1} alignItems="center" flexShrink={0}>
             <Chip
-              label={`${users.length} users`}
+              label={`${users.length} ${users.length === 1 ? "user" : "users"}`}
               size="small"
               variant="outlined"
             />
 
-            <Box>
-              <Button variant="text" onClick={onClose}>
-                Close
-              </Button>
-            </Box>
+            <Button variant="text" onClick={onClose}>
+              Close
+            </Button>
           </Stack>
-
-          {loading ? (
-            <Box display="flex" justifyContent="center" py={4}>
-              <CircularProgress />
-            </Box>
-          ) : users.length === 0 ? (
-            <Typography color="text.secondary">
-              No users are assigned to this role.
-            </Typography>
-          ) : (
-            <Stack divider={<Divider />}>
-              {users.map((user) => (
-                <Stack
-                  key={user.id}
-                  direction="row"
-                  justifyContent="space-between"
-                  py={1.5}
-                >
-                  <Stack>
-                    <Typography fontWeight={600}>{user.username}</Typography>
-
-                    <Typography variant="body2" color="text.secondary">
-                      {user.email}
-                    </Typography>
-                  </Stack>
-
-                  <Chip
-                    size="small"
-                    label={user.status ?? "unknown"}
-                    variant="outlined"
-                  />
-                </Stack>
-              ))}
-            </Stack>
-          )}
         </Stack>
-      </CardContent>
-    </Card>
+      }
+    >
+      {loading ? (
+        <Box display="flex" justifyContent="center" py={4}>
+          <CircularProgress />
+        </Box>
+      ) : users.length === 0 ? (
+        <Typography color="text.secondary">
+          No users are assigned to this role.
+        </Typography>
+      ) : (
+        <Stack divider={<Divider />}>
+          {users.map((user) => (
+            <Stack
+              key={user.id}
+              direction="row"
+              justifyContent="space-between"
+              py={1.5}
+            >
+              <Stack>
+                <Typography fontWeight={600}>{user.username}</Typography>
+
+                <Typography variant="body2" color="text.secondary">
+                  {user.email}
+                </Typography>
+              </Stack>
+
+              <Chip
+                size="small"
+                label={user.status ?? "unknown"}
+                variant="outlined"
+              />
+            </Stack>
+          ))}
+        </Stack>
+      )}
+    </ScrollPanel>
   );
 }

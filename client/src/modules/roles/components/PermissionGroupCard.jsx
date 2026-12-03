@@ -1,36 +1,62 @@
+import { memo, useEffect, useId, useRef } from "react";
 import {
   Box,
   Card,
-  CardContent,
   Checkbox,
   Divider,
   FormControlLabel,
+  LinearProgress,
   Stack,
   Typography,
 } from "@mui/material";
 
 import PermissionItem from "./PermissionItem";
 import { getPermissionResourceLabel } from "../utils/permissionGrouping";
+import { visuallyHidden } from "../../../utils/visuallyHidden";
 
-export default function PermissionGroupCard({
+/**
+ * Permissions of one resource (e.g. Reports), as a labelled checkbox group.
+ *
+ * Accessibility
+ * - role="group" + aria-labelledby the h3 heading: screen readers announce
+ *   "Reports, group" when entering, and headings allow jumping between
+ *   groups (h1 page > h2 Permissions > h3 resource).
+ * - "Select all" keeps its visible text at the start of its accessible name
+ *   (WCAG 2.5.3 label in name) and adds the resource for context, so a list
+ *   of form controls reads "Select all Reports permissions" rather than ten
+ *   identical "All" checkboxes.
+ * - Partly granted groups set the native `indeterminate` property, which
+ *   browsers expose as "mixed". MUI only adds aria-checked="mixed", which is
+ *   not allowed on a native checkbox and is ignored (axe
+ *   aria-conditional-attr), so screen readers would hear "not checked".
+ */
+function PermissionGroupCard({
   resource,
   permissions,
+  changedIds,
   canEdit,
   saving,
   onPermissionChange,
 }) {
+  const headingId = useId();
+  const countId = useId();
   const label = getPermissionResourceLabel(resource);
 
-  const selectedCount = permissions.reduce(
+  const grantedCount = permissions.reduce(
     (count, permission) => count + Number(permission.assigned),
     0,
   );
+  const total = permissions.length;
+  const allGranted = total > 0 && grantedCount === total;
+  const someGranted = grantedCount > 0 && grantedCount < total;
+  const disabled = !canEdit || saving;
+  const selectAllRef = useRef(null);
 
-  const allSelected =
-    permissions.length > 0 && selectedCount === permissions.length;
-
-  const partiallySelected =
-    selectedCount > 0 && selectedCount < permissions.length;
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someGranted;
+    }
+  }, [someGranted]);
 
   const handleSelectAll = (event) => {
     const checked = event.target.checked;
@@ -44,32 +70,19 @@ export default function PermissionGroupCard({
 
   return (
     <Card
-      component="section"
+      role="group"
+      aria-labelledby={headingId}
       variant="outlined"
-      aria-label={`${label} permissions`}
       sx={{
         width: "100%",
         height: "100%",
         minWidth: 0,
-        overflow: "hidden",
         display: "flex",
         flexDirection: "column",
         borderRadius: 2,
-        transition: "border-color 150ms ease, box-shadow 150ms ease",
-        "&:hover": {
-          borderColor: "primary.light",
-          boxShadow: 1,
-        },
       }}
     >
-      <Box
-        sx={{
-          px: 2,
-          py: 1.5,
-          borderTop: 3,
-          borderColor: "primary.main",
-        }}
-      >
+      <Box sx={{ px: 2, pt: 1.5, pb: 1.25 }}>
         <Stack
           direction="row"
           alignItems="center"
@@ -77,58 +90,75 @@ export default function PermissionGroupCard({
           spacing={1}
         >
           <Box sx={{ minWidth: 0 }}>
-            <Typography variant="subtitle1" fontWeight={700}>
+            <Typography
+              id={headingId}
+              variant="subtitle1"
+              component="h3"
+              fontWeight={700}
+            >
               {label}
             </Typography>
 
-            <Typography variant="body2" color="text.secondary">
-              {selectedCount} of {permissions.length} enabled
+            <Typography id={countId} variant="body2" color="text.secondary">
+              {grantedCount} of {total} granted
             </Typography>
           </Box>
 
           <FormControlLabel
-            sx={{ m: 0, flexShrink: 0 }}
-            label="All"
+            disabled={disabled || total === 0}
+            sx={{ m: 0, flexShrink: 0, gap: 0.25 }}
             labelPlacement="start"
+            label={
+              <Typography component="span" variant="body2" fontWeight={600}>
+                Select all
+                <Box component="span" sx={visuallyHidden}>
+                  {` ${label} permissions`}
+                </Box>
+              </Typography>
+            }
             control={
               <Checkbox
-                checked={allSelected}
-                indeterminate={partiallySelected}
-                disabled={!canEdit || saving || permissions.length === 0}
+                checked={allGranted}
+                indeterminate={someGranted}
                 onChange={handleSelectAll}
+                inputRef={selectAllRef}
                 slotProps={{
                   input: {
-                    "aria-label": `Select all ${label} permissions`,
-                    "aria-checked": partiallySelected
-                      ? "mixed"
-                      : String(allSelected),
+                    "aria-describedby": countId,
+                    // Replaced by the native indeterminate property (above).
+                    "aria-checked": undefined,
                   },
                 }}
               />
             }
           />
         </Stack>
+
+        <LinearProgress
+          variant="determinate"
+          value={total ? (grantedCount / total) * 100 : 0}
+          color={allGranted ? "success" : "primary"}
+          // Decorative: the same information is the text "x of y granted".
+          aria-hidden="true"
+          sx={{ mt: 1, height: 4, borderRadius: 2 }}
+        />
       </Box>
 
       <Divider />
 
-      <CardContent
-        sx={{
-          p: 1,
-          "&:last-child": { pb: 1 },
-        }}
-      >
-        <Stack spacing={0.25}>
-          {permissions.map((permission) => (
-            <PermissionItem
-              key={permission.id}
-              permission={permission}
-              disabled={!canEdit || saving}
-              onChange={onPermissionChange}
-            />
-          ))}
-        </Stack>
-      </CardContent>
+      <Stack spacing={0.5} sx={{ p: 1 }}>
+        {permissions.map((permission) => (
+          <PermissionItem
+            key={permission.id}
+            permission={permission}
+            changed={changedIds.has(permission.id)}
+            disabled={disabled}
+            onChange={onPermissionChange}
+          />
+        ))}
+      </Stack>
     </Card>
   );
 }
+
+export default memo(PermissionGroupCard);

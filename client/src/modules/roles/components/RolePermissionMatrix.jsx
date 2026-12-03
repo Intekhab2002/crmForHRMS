@@ -1,36 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBlocker } from "react-router";
 
 import {
   Alert,
   Box,
   Button,
-  Card,
-  CardContent,
   CircularProgress,
   FormControl,
   Grid,
+  IconButton,
+  InputAdornment,
   InputLabel,
   MenuItem,
   Select,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
+import SearchIcon from "@mui/icons-material/Search";
+import ClearIcon from "@mui/icons-material/Clear";
 
 import { roleService } from "../services/role.service";
 import { useNotification } from "../../../components/feedback";
+import ConfirmationDialog from "../../../components/feedback/ConfirmationDialog";
+import ScrollPanel from "../../../components/layout/ScrollPanel";
+import { visuallyHidden } from "../../../utils/visuallyHidden";
 
-import PermissionGroupCard from "../components/PermissionGroupCard";
+import PermissionGroupCard from "./PermissionGroupCard";
 
 import {
+  PERMISSION_STATUS_FILTER,
   filterPermissions,
   groupPermissions,
   normalizePermission,
   getPermissionResourceLabel,
 } from "../utils/permissionGrouping";
+
+/** Delay before announcing a new result count, so typing is not interrupted. */
+const ANNOUNCE_DELAY_MS = 600;
 
 function normalizeMatrix(response) {
   const data = response?.data ?? response ?? [];
@@ -53,20 +65,23 @@ function getAssignedIds(permissions) {
     .sort();
 }
 
-function sameIds(first, second) {
-  return (
-    first.length === second.length &&
-    first.every((id, index) => id === second[index])
-  );
-}
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/**
+ * Permission editor for one role. Rendered by the nested route
+ * /roles/:roleId/permissions; the page owns the title and navigation.
+ *
+ * Leaving with unsaved changes (Back, breadcrumb, sidebar, browser Back) is
+ * intercepted by the router's navigation blocker and confirmed first;
+ * reloading or closing the tab triggers the browser's own warning.
+ */
 export default function RolePermissionMatrix({
-  role,
-  open,
-  onClose,
+  roleId,
+  roleLabel = "this role",
   canEdit = false,
 }) {
   const notification = useNotification();
+  const bodyRef = useRef(null);
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -75,11 +90,15 @@ export default function RolePermissionMatrix({
 
   const [searchInput, setSearchInput] = useState("");
   const [resourceFilter, setResourceFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(
+    PERMISSION_STATUS_FILTER.ALL,
+  );
   const [loadError, setLoadError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [announcement, setAnnouncement] = useState("");
 
   useEffect(() => {
-    if (!open || !role?.id) {
+    if (!roleId) {
       return undefined;
     }
 
@@ -90,9 +109,10 @@ export default function RolePermissionMatrix({
       setLoadError("");
       setSearchInput("");
       setResourceFilter("all");
+      setStatusFilter(PERMISSION_STATUS_FILTER.ALL);
 
       try {
-        const response = await roleService.getPermissionMatrix(role.id);
+        const response = await roleService.getPermissionMatrix(roleId);
 
         if (cancelled) return;
 
@@ -118,7 +138,55 @@ export default function RolePermissionMatrix({
     return () => {
       cancelled = true;
     };
-  }, [open, role?.id, reloadKey]);
+  }, [roleId, reloadKey]);
+
+  // A new search or filter shows a new list: start it at the top.
+  useEffect(() => {
+    bodyRef.current?.scrollTo?.({ top: 0 });
+  }, [searchInput, resourceFilter, statusFilter, roleId]);
+
+  const initialAssignedSet = useMemo(
+    () => new Set(initialAssignedIds),
+    [initialAssignedIds],
+  );
+
+  /** Permissions whose state differs from what is saved. */
+  const changedIds = useMemo(
+    () =>
+      new Set(
+        permissions
+          .filter(
+            (permission) =>
+              permission.assigned !== initialAssignedSet.has(permission.id),
+          )
+          .map((permission) => permission.id),
+      ),
+    [permissions, initialAssignedSet],
+  );
+
+  const changeCount = changedIds.size;
+  const isDirty = changeCount > 0;
+  const isReady = !loading && !loadError && permissions.length > 0;
+
+  // In-app navigation away from this screen with unsaved changes waits for
+  // confirmation (dialog below). Query-only changes on the same path pass.
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      isDirty && currentLocation.pathname !== nextLocation.pathname,
+  );
+
+  // Warn before leaving the page (reload, tab close) with unsaved changes.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+
+    const warn = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isDirty]);
 
   const resources = useMemo(() => {
     const uniqueResources = [
@@ -135,9 +203,15 @@ export default function RolePermissionMatrix({
     });
   }, [permissions]);
 
+  const assignedCount = useMemo(
+    () => permissions.filter((permission) => permission.assigned).length,
+    [permissions],
+  );
+
   const filteredPermissions = useMemo(
-    () => filterPermissions(permissions, searchInput, resourceFilter),
-    [permissions, searchInput, resourceFilter],
+    () =>
+      filterPermissions(permissions, searchInput, resourceFilter, statusFilter),
+    [permissions, searchInput, resourceFilter, statusFilter],
   );
 
   const visibleGroups = useMemo(
@@ -145,45 +219,60 @@ export default function RolePermissionMatrix({
     [filteredPermissions],
   );
 
-  const assignedCount = useMemo(
-    () => permissions.filter((permission) => permission.assigned).length,
-    [permissions],
-  );
+  const isFiltered =
+    searchInput.trim() !== "" ||
+    resourceFilter !== "all" ||
+    statusFilter !== PERMISSION_STATUS_FILTER.ALL;
 
-  const currentAssignedIds = useMemo(
-    () => getAssignedIds(permissions),
-    [permissions],
-  );
+  const resultSummary = isFiltered
+    ? `Showing ${plural(filteredPermissions.length, "permission")} of ${permissions.length} in ${plural(visibleGroups.length, "group")}.`
+    : `${plural(permissions.length, "permission")} in ${plural(visibleGroups.length, "group")}.`;
 
-  const isDirty = !sameIds(currentAssignedIds, initialAssignedIds);
+  // Screen readers hear the new result count once typing pauses.
+  useEffect(() => {
+    if (!isReady) return undefined;
 
-  const handlePermissionChange = (permissionId, checked) => {
-    if (!canEdit || saving) return;
-
-    setPermissions((current) =>
-      current.map((permission) =>
-        permission.id === permissionId
-          ? { ...permission, assigned: checked }
-          : permission,
-      ),
+    const timer = window.setTimeout(
+      () => setAnnouncement(resultSummary),
+      ANNOUNCE_DELAY_MS,
     );
-  };
+    return () => window.clearTimeout(timer);
+  }, [isReady, resultSummary]);
+
+  const handlePermissionChange = useCallback(
+    (permissionId, checked) => {
+      if (!canEdit || saving) return;
+
+      setPermissions((current) =>
+        current.map((permission) =>
+          permission.id === permissionId
+            ? { ...permission, assigned: checked }
+            : permission,
+        ),
+      );
+    },
+    [canEdit, saving],
+  );
 
   const handleReset = () => {
     if (!canEdit || saving) return;
 
-    const assigned = new Set(initialAssignedIds);
-
     setPermissions((current) =>
       current.map((permission) => ({
         ...permission,
-        assigned: assigned.has(permission.id),
+        assigned: initialAssignedSet.has(permission.id),
       })),
     );
   };
 
+  const clearFilters = () => {
+    setSearchInput("");
+    setResourceFilter("all");
+    setStatusFilter(PERMISSION_STATUS_FILTER.ALL);
+  };
+
   const handleSave = async () => {
-    if (!canEdit || !role?.id || saving || !isDirty) return;
+    if (!canEdit || !roleId || saving || !isDirty) return;
 
     setSaving(true);
 
@@ -191,7 +280,7 @@ export default function RolePermissionMatrix({
       const permissionIds = getAssignedIds(permissions);
 
       const response = await roleService.replacePermissions(
-        role.id,
+        roleId,
         permissionIds,
       );
 
@@ -207,224 +296,284 @@ export default function RolePermissionMatrix({
     }
   };
 
-  if (!open) return null;
+  const statusCounts = {
+    [PERMISSION_STATUS_FILTER.ALL]: permissions.length,
+    [PERMISSION_STATUS_FILTER.GRANTED]: assignedCount,
+    [PERMISSION_STATUS_FILTER.NOT_GRANTED]: permissions.length - assignedCount,
+  };
 
-  return (
-    <Card variant="outlined" sx={{ width: "100%", minWidth: 0 }}>
-      <CardContent>
-        <Stack spacing={2.5}>
-          <Stack
-            direction={{ xs: "column", sm: "row" }}
-            justifyContent="space-between"
-            alignItems={{ xs: "flex-start", sm: "center" }}
-            spacing={1.5}
-          >
-            <Box>
-              <Typography variant="h5" component="h2" fontWeight={800}>
-                Permissions
-              </Typography>
+  const header = (
+    <Stack spacing={2}>
+      {/* The page's h1 names the role; this labels the editor section. */}
+      <Typography variant="h6" component="h2" sx={visuallyHidden}>
+        Permission list
+      </Typography>
 
-              <Typography color="text.secondary">
-                Configure access for {role?.name ?? role?.code ?? "this role"}.
-              </Typography>
-            </Box>
-
-            <Button variant="text" onClick={onClose} disabled={saving}>
-              Close
-            </Button>
-          </Stack>
-
-          {!loading && !loadError && permissions.length > 0 && (
-            <Card
-              variant="outlined"
-              sx={{
-                p: 2,
-                bgcolor: "action.hover",
-                borderRadius: 2,
-              }}
-            >
-              <Stack
-                direction={{ xs: "column", sm: "row" }}
-                spacing={1}
-                justifyContent="space-between"
-              >
-                <Box>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Assigned permissions
-                  </Typography>
-
-                  <Typography variant="h4" component="p" fontWeight={800}>
-                    {assignedCount}
-                    <Typography
-                      component="span"
-                      variant="body1"
-                      color="text.secondary"
+      {isReady && (
+        <Stack
+          direction={{ xs: "column", md: "row" }}
+          spacing={1.5}
+          alignItems={{ md: "center" }}
+        >
+          <TextField
+            fullWidth
+            size="small"
+            type="search"
+            label="Search permissions"
+            placeholder="Name, description or code"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" aria-hidden="true" />
+                  </InputAdornment>
+                ),
+                endAdornment: searchInput ? (
+                  <InputAdornment position="end">
+                    <IconButton
+                      size="small"
+                      edge="end"
+                      aria-label="Clear search"
+                      onClick={() => setSearchInput("")}
                     >
-                      {" "}
-                      / {permissions.length}
-                    </Typography>
-                  </Typography>
-                </Box>
+                      <ClearIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ) : null,
+              },
+            }}
+          />
 
-                <Box>
-                  <Typography variant="body2" color="text.secondary">
-                    {isDirty
-                      ? "You have unsaved changes."
-                      : "All changes are saved."}
-                  </Typography>
-                </Box>
-              </Stack>
-            </Card>
-          )}
+          <FormControl size="small" sx={{ minWidth: { xs: "100%", md: 200 } }}>
+            <InputLabel id="permission-resource-filter-label">
+              Resource
+            </InputLabel>
 
-          {!loading && !loadError && permissions.length > 0 && (
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
-              <TextField
-                fullWidth
-                size="small"
-                label="Search permissions"
-                placeholder="Search by name or permission code"
-                value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
-                slotProps={{
-                  htmlInput: {
-                    "aria-describedby": "permission-search-help",
-                  },
-                }}
-              />
-
-              <Typography
-                id="permission-search-help"
-                variant="caption"
-                color="text.secondary"
-                sx={{ display: { xs: "none", md: "none" } }}
-              >
-                Search by permission name, code, resource, or action.
-              </Typography>
-
-              <FormControl
-                size="small"
-                sx={{ minWidth: { xs: "100%", md: 220 } }}
-              >
-                <InputLabel id="permission-resource-filter-label">
-                  Resource
-                </InputLabel>
-
-                <Select
-                  labelId="permission-resource-filter-label"
-                  id="permission-resource-filter"
-                  value={resourceFilter}
-                  label="Resource"
-                  onChange={(event) => setResourceFilter(event.target.value)}
-                >
-                  <MenuItem value="all">All resources</MenuItem>
-
-                  {resources.map((resource) => (
-                    <MenuItem key={resource} value={resource}>
-                      {getPermissionResourceLabel(resource)}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Stack>
-          )}
-
-          {loading ? (
-            <Box
-              role="status"
-              aria-live="polite"
-              sx={{
-                minHeight: 220,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 1.5,
-              }}
+            <Select
+              labelId="permission-resource-filter-label"
+              id="permission-resource-filter"
+              value={resourceFilter}
+              label="Resource"
+              onChange={(event) => setResourceFilter(event.target.value)}
             >
-              <CircularProgress size={26} />
-              <Typography>Loading permissions…</Typography>
-            </Box>
-          ) : loadError ? (
-            <Alert
-              severity="error"
-              action={
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={() => setReloadKey((current) => current + 1)}
-                >
-                  Reload
-                </Button>
-              }
-            >
-              {loadError}
-            </Alert>
-          ) : permissions.length === 0 ? (
-            <Alert severity="info">
-              No permissions were returned for this role.
-            </Alert>
-          ) : visibleGroups.length === 0 ? (
-            <Alert severity="info">
-              No permissions match the current search and resource filters.
-            </Alert>
-          ) : (
-            <Grid container spacing={2} alignItems="stretch">
-              {visibleGroups.map(([resource, resourcePermissions]) => (
-                <Grid
-                  key={resource}
-                  size={{ xs: 12, sm: 6, lg: 4 }}
-                  sx={{ display: "flex", minWidth: 0 }}
-                >
-                  <PermissionGroupCard
-                    resource={resource}
-                    permissions={resourcePermissions}
-                    canEdit={canEdit}
-                    saving={saving}
-                    onPermissionChange={handlePermissionChange}
-                  />
-                </Grid>
+              <MenuItem value="all">All resources</MenuItem>
+
+              {resources.map((resource) => (
+                <MenuItem key={resource} value={resource}>
+                  {getPermissionResourceLabel(resource)}
+                </MenuItem>
               ))}
-            </Grid>
-          )}
+            </Select>
+          </FormControl>
 
-          {canEdit && !loading && !loadError && permissions.length > 0 && (
-            <Stack
-              direction={{ xs: "column-reverse", sm: "row" }}
-              justifyContent="flex-end"
-              spacing={1}
-              sx={{
-                pt: 1,
-                borderTop: 1,
-                borderColor: "divider",
-              }}
-            >
-              <Button
-                variant="outlined"
-                startIcon={<RestartAltOutlinedIcon />}
-                onClick={handleReset}
-                disabled={saving || !isDirty}
-              >
-                Reset changes
-              </Button>
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            color="primary"
+            value={statusFilter}
+            onChange={(_, value) => value && setStatusFilter(value)}
+            aria-label="Show permissions"
+            sx={{
+              flexShrink: 0,
+              width: { xs: "100%", md: "auto" },
+              "& .MuiToggleButton-root": {
+                flex: { xs: 1, md: "initial" },
+                px: 1.5,
+                textTransform: "none",
+                whiteSpace: "nowrap",
+              },
+            }}
+          >
+            <ToggleButton value={PERMISSION_STATUS_FILTER.ALL}>
+              All ({statusCounts.all})
+            </ToggleButton>
+            <ToggleButton value={PERMISSION_STATUS_FILTER.GRANTED}>
+              Granted ({statusCounts.granted})
+            </ToggleButton>
+            <ToggleButton value={PERMISSION_STATUS_FILTER.NOT_GRANTED}>
+              Not granted ({statusCounts["not-granted"]})
+            </ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
+      )}
 
-              <Button
-                variant="contained"
-                startIcon={
-                  saving ? (
-                    <CircularProgress size={18} color="inherit" />
-                  ) : (
-                    <SaveOutlinedIcon />
-                  )
-                }
-                onClick={handleSave}
-                disabled={saving || !isDirty}
-              >
-                {saving ? "Saving…" : "Save permissions"}
-              </Button>
-            </Stack>
+      {isReady && (
+        <Stack
+          direction="row"
+          justifyContent="space-between"
+          alignItems="center"
+          spacing={1}
+        >
+          <Typography variant="body2" color="text.secondary">
+            {resultSummary}
+          </Typography>
+
+          {isFiltered && (
+            <Button size="small" onClick={clearFilters}>
+              Clear filters
+            </Button>
           )}
         </Stack>
-      </CardContent>
-    </Card>
+      )}
+
+      {/* Polite, debounced announcement of the result count. */}
+      <Box role="status" aria-live="polite" sx={visuallyHidden}>
+        {announcement}
+      </Box>
+    </Stack>
+  );
+
+  const footer =
+    canEdit && isReady ? (
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        justifyContent="space-between"
+        alignItems={{ xs: "stretch", sm: "center" }}
+        spacing={1}
+      >
+        <Typography
+          variant="body2"
+          fontWeight={isDirty ? 600 : 400}
+          color={isDirty ? "warning.main" : "text.secondary"}
+        >
+          {isDirty
+            ? `${plural(changeCount, "unsaved change")}`
+            : `All changes saved · ${assignedCount} of ${permissions.length} granted`}
+        </Typography>
+
+        <Stack direction={{ xs: "column-reverse", sm: "row" }} spacing={1}>
+          <Button
+            variant="outlined"
+            startIcon={<RestartAltOutlinedIcon />}
+            onClick={handleReset}
+            disabled={saving || !isDirty}
+          >
+            Undo changes
+          </Button>
+
+          <Button
+            variant="contained"
+            startIcon={
+              saving ? (
+                <CircularProgress
+                  size={18}
+                  color="inherit"
+                  aria-hidden="true"
+                />
+              ) : (
+                <SaveOutlinedIcon />
+              )
+            }
+            onClick={handleSave}
+            disabled={saving || !isDirty}
+          >
+            {saving ? "Saving…" : "Save permissions"}
+          </Button>
+        </Stack>
+      </Stack>
+    ) : null;
+
+  let body;
+
+  if (loading) {
+    body = (
+      <Box
+        role="status"
+        aria-live="polite"
+        sx={{
+          minHeight: 220,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 1.5,
+        }}
+      >
+        <CircularProgress size={26} aria-hidden="true" />
+        <Typography>Loading permissions…</Typography>
+      </Box>
+    );
+  } else if (loadError) {
+    body = (
+      <Alert
+        severity="error"
+        action={
+          <Button
+            color="inherit"
+            size="small"
+            onClick={() => setReloadKey((current) => current + 1)}
+          >
+            Try again
+          </Button>
+        }
+      >
+        {loadError}
+      </Alert>
+    );
+  } else if (permissions.length === 0) {
+    body = <Alert severity="info">No permissions are available.</Alert>;
+  } else if (visibleGroups.length === 0) {
+    body = (
+      <Alert
+        severity="info"
+        action={
+          <Button color="inherit" size="small" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        }
+      >
+        No permissions match your search and filters.
+      </Alert>
+    );
+  } else {
+    body = (
+      <Grid container spacing={2} alignItems="stretch">
+        {visibleGroups.map(([resource, resourcePermissions]) => (
+          <Grid
+            key={resource}
+            size={{ xs: 12, sm: 6, lg: 4 }}
+            sx={{ display: "flex", minWidth: 0 }}
+          >
+            <PermissionGroupCard
+              resource={resource}
+              permissions={resourcePermissions}
+              changedIds={changedIds}
+              canEdit={canEdit}
+              saving={saving}
+              onPermissionChange={handlePermissionChange}
+            />
+          </Grid>
+        ))}
+      </Grid>
+    );
+  }
+
+  return (
+    <>
+      <ScrollPanel
+        ref={bodyRef}
+        // Fits under the page header on short laptop screens (~680px);
+        // shorter windows scroll the page instead.
+        minHeight={360}
+        header={header}
+        footer={footer}
+        bodyLabel={`Permissions for ${roleLabel}`}
+        bodySx={saving ? { opacity: 0.7 } : undefined}
+      >
+        <Box aria-busy={saving || loading}>{body}</Box>
+      </ScrollPanel>
+
+      <ConfirmationDialog
+        open={blocker.state === "blocked"}
+        title="Discard unsaved changes?"
+        message={`You have ${plural(changeCount, "unsaved change")} to the ${roleLabel} role's permissions. If you leave now, they will be lost.`}
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        confirmColor="warning"
+        onCancel={() => blocker.reset?.()}
+        onConfirm={() => blocker.proceed?.()}
+      />
+    </>
   );
 }

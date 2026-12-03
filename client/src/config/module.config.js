@@ -148,7 +148,7 @@ export const APP_MODULE_CONFIG = Object.freeze({
         id: "roles",
         path: "/roles",
         label: "Role Management",
-        component: "roles",
+        component: null,
 
         access: {
           permissions: [PERMISSIONS.ROLE_NAVIGATION],
@@ -159,6 +159,30 @@ export const APP_MODULE_CONFIG = Object.freeze({
           icon: "roles",
           order: 25,
         },
+
+        children: Object.freeze([
+          createRoute({
+            id: "roles.list",
+            index: true,
+            component: "roles",
+          }),
+
+          createRoute({
+            id: "roles.permissions",
+            path: ":roleId/permissions",
+            label: "Role Permissions",
+            component: "rolePermissions",
+
+            /*
+             * Viewing the permission matrix is a role-modifying
+             * capability on the server, so the screen requires
+             * role:update (as the Permissions button always did).
+             */
+            access: {
+              permissions: [PERMISSIONS.ROLE_UPDATE],
+            },
+          }),
+        ]),
       }),
 
       createRoute({

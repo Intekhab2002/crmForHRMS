@@ -35,6 +35,7 @@ export function normalizePermission(permission) {
     id: permission?.id,
     code,
     name: String(permission?.name ?? (code || "Unnamed permission")),
+    description: String(permission?.description ?? "").trim(),
     resource,
     action: String(permission?.action ?? code.split(":").slice(1).join(":")),
     assigned: Boolean(
@@ -82,20 +83,42 @@ export function groupPermissions(permissions) {
   });
 }
 
-export function filterPermissions(permissions, searchTerm, resourceFilter) {
+/** Assignment filter values for the permission list. */
+export const PERMISSION_STATUS_FILTER = Object.freeze({
+  ALL: "all",
+  GRANTED: "granted",
+  NOT_GRANTED: "not-granted",
+});
+
+export function filterPermissions(
+  permissions,
+  searchTerm,
+  resourceFilter,
+  statusFilter = PERMISSION_STATUS_FILTER.ALL,
+) {
   const normalizedSearch = searchTerm.trim().toLowerCase();
 
   return permissions.filter((permission) => {
     const matchesResource =
       resourceFilter === "all" || permission.resource === resourceFilter;
 
+    const matchesStatus =
+      statusFilter === PERMISSION_STATUS_FILTER.ALL ||
+      (statusFilter === PERMISSION_STATUS_FILTER.GRANTED
+        ? permission.assigned
+        : !permission.assigned);
+
     const matchesSearch =
       !normalizedSearch ||
       permission.name.toLowerCase().includes(normalizedSearch) ||
       permission.code.toLowerCase().includes(normalizedSearch) ||
+      permission.description.toLowerCase().includes(normalizedSearch) ||
       permission.resource.toLowerCase().includes(normalizedSearch) ||
+      getPermissionResourceLabel(permission.resource)
+        .toLowerCase()
+        .includes(normalizedSearch) ||
       permission.action.toLowerCase().includes(normalizedSearch);
 
-    return matchesResource && matchesSearch;
+    return matchesResource && matchesStatus && matchesSearch;
   });
 }

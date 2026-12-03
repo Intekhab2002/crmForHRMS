@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Link as RouterLink } from "react-router";
 import { Box, Chip, IconButton, Tooltip } from "@mui/material";
 import { useEventCallback } from "@mui/material/utils";
 
@@ -11,9 +12,11 @@ import BlockOutlinedIcon from "@mui/icons-material/BlockOutlined";
 import CheckCircleOutlineOutlinedIcon from "@mui/icons-material/CheckCircleOutlineOutlined";
 
 import {
+  ROLE_ROUTES,
   canManageRole,
   isDeveloperRole,
   isSuperAdminRole,
+  permissionsActionLabel,
 } from "../roles.config";
 // Imported by path (not the barrel) so the DataGrid bundle stays lazy.
 import LazyAppDataGrid from "../../../components/data-grid/LazyAppDataGrid";
@@ -38,7 +41,6 @@ export default function RoleTable({
   onEdit: onEditProp,
   onDelete: onDeleteProp,
   onStatusChange: onStatusChangeProp,
-  onPermissions: onPermissionsProp,
   onUsers: onUsersProp,
   canUpdate = false,
   canDelete = false,
@@ -48,7 +50,6 @@ export default function RoleTable({
   const onEdit = useEventCallback((row) => onEditProp?.(row));
   const onDelete = useEventCallback((row) => onDeleteProp?.(row));
   const onStatusChange = useEventCallback((row) => onStatusChangeProp?.(row));
-  const onPermissions = useEventCallback((row) => onPermissionsProp?.(row));
   const onUsers = useEventCallback((row) => onUsersProp?.(row));
 
   const columns = useMemo(
@@ -136,10 +137,14 @@ export default function RoleTable({
 
               {manageable && canUpdate ? (
                 <Tooltip title="Permissions">
+                  {/* A link: it opens its own page (new tab, bookmark, back). */}
                   <IconButton
                     size="small"
-                    onClick={() => onPermissions(row)}
-                    aria-label={`Permissions of ${name}`}
+                    component={RouterLink}
+                    to={ROLE_ROUTES.permissions(row.id)}
+                    // Lets the page show the role name without a fetch.
+                    state={{ role: row }}
+                    aria-label={permissionsActionLabel(row)}
                   >
                     <SecurityOutlinedIcon fontSize="small" />
                   </IconButton>
@@ -203,7 +208,6 @@ export default function RoleTable({
       onEdit,
       onDelete,
       onStatusChange,
-      onPermissions,
       onUsers,
     ],
   );
