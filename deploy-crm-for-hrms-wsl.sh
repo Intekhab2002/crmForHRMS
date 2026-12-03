@@ -83,13 +83,17 @@ need_file "$SOURCE/client/dist/index.html"
 # Reject a frontend build that predates the current source commit, when Git is available.
 if command -v git >/dev/null 2>&1 && git -C "$SOURCE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   SOURCE_COMMIT="$(git -C "$SOURCE" rev-parse HEAD)"
-  if [[ -s "$SOURCE/client/dist/deployment-build.json" ]]; then
-    BUILT_COMMIT="$(grep -oE '"commit"[[:space:]]*:[[:space:]]*"[0-9a-f]+"' "$SOURCE/client/dist/deployment-build.json" | head -1 | cut -d '"' -f4 || true)"
-    [[ -n "$BUILT_COMMIT" && "$BUILT_COMMIT" == "$SOURCE_COMMIT" ]] ||
-      fail "Frontend build marker does not match current Git HEAD. Rebuild frontend and create the build marker as documented."
-  else
-    echo "WARNING: deployment-build.json marker absent; verify Windows build completed immediately before deployment."
+  # Deployment must use a committed source tree and a marker generated only
+  # after the automated production build script completes successfully.
+  if [[ -n "$(git -C "$SOURCE" status --porcelain)" ]]; then
+    fail "Source working tree is dirty. Commit/stash changes and run the production build script before deployment."
   fi
+  need_file "$SOURCE/client/dist/deployment-build.json"
+  BUILT_COMMIT="$(grep -oE '"commit"[[:space:]]*:[[:space:]]*"[0-9a-f]+"' "$SOURCE/client/dist/deployment-build.json" | head -1 | cut -d '"' -f4 || true)"
+  [[ -n "$BUILT_COMMIT" && "$BUILT_COMMIT" == "$SOURCE_COMMIT" ]] ||
+    fail "Build marker does not match current Git HEAD. Run build-crm-for-hrms-production.ps1 and verify every step succeeds."
+  grep -q '"frontendBuild"[[:space:]]*:[[:space:]]*"passed"' "$SOURCE/client/dist/deployment-build.json" ||
+    fail "Frontend build marker does not report success. Do not deploy."
 fi
 
 echo "== Stage immutable release: $RELEASE =="
