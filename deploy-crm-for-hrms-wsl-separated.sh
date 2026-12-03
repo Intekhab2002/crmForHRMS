@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # CRM for HRMS - validated WSL release deployment
+# Environment boundary: Windows builds static/bundled artifacts; WSL installs
+# Linux runtime dependencies only inside immutable /opt release directories.
+# Never install/build client dependencies from /mnt/d source in this script.
 # Run from WSL Ubuntu: bash /mnt/d/Projects/crmForHRMS/deploy-crm-for-hrms-wsl.sh
 set -Eeuo pipefail
+
+[[ "$(uname -s)" == "Linux" ]] || { echo "ERROR: This deployment script must run inside WSL/Linux, not Windows local shell." >&2; exit 2; }
 
 BASE="/opt/crm-for-hrms"
 SOURCE="/mnt/d/Projects/crmForHRMS"
@@ -94,6 +99,8 @@ if command -v git >/dev/null 2>&1 && git -C "$SOURCE" rev-parse --is-inside-work
     fail "Build marker does not match current Git HEAD. Run build-crm-for-hrms-production.ps1 and verify every step succeeds."
   grep -q '"frontendBuild"[[:space:]]*:[[:space:]]*"passed"' "$SOURCE/client/dist/deployment-build.json" ||
     fail "Frontend build marker does not report success. Do not deploy."
+  grep -q '"buildPlatform"[[:space:]]*:[[:space:]]*"windows-x64"' "$SOURCE/client/dist/deployment-build.json" ||
+    fail "Build marker is not from the approved Windows production build. Run the separated Windows build script."
 fi
 
 echo "== Stage immutable release: $RELEASE =="
@@ -119,6 +126,8 @@ need_file "$RELEASE/client/index.html"
 
 echo "== Install Linux runtime dependencies for external database bundles =="
 sudo -u intekhab npm ci --omit=dev --prefix "$RELEASE"
+# Guard the environment boundary: dependencies in the release must resolve on Linux.
+[[ "$(node -p process.platform)" == "linux" ]] || fail "Linux Node.js runtime not detected; refusing to stage WSL dependencies."
 
 echo "== Verify deployment topology and persistent report storage =="
 systemctl cat "$API_UNIT" >/dev/null || fail "API systemd unit not found"
@@ -184,6 +193,7 @@ if [[ "$RUN_MIGRATIONS" -eq 1 ]]; then
   sudo tee "$DB_BACKUP_HELPER" >/dev/null <<'PGDUMP_HELPER'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+
 : "${DB_HOST:?DB_HOST is missing from production EnvironmentFile}"
 : "${DB_PORT:?DB_PORT is missing from production EnvironmentFile}"
 : "${DB_NAME:?DB_NAME is missing from production EnvironmentFile}"
