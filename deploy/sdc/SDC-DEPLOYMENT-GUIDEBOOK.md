@@ -176,7 +176,8 @@ The build stops, and produces no package, if any of these fail:
 - the backend, worker and DB bundles build
 - the frontend builds in an isolated copy
 - every required artifact exists
-- migrations and shell scripts have LF line endings only
+- shell scripts and units use LF line endings, and every migration file is byte-identical to the commit
+  (migrations are `-text` in `.gitattributes`: 016–018 were applied on SDC with CRLF bytes and must stay that way)
 - the package contains no `.env`, `node_modules` or `src`
 
 **2. Upload with WinSCP.** Use binary mode. Copy *every* file in the output folder to `/tmp/crm-hrms/` on 192.168.82.54 as `hrmsweb`.
@@ -496,7 +497,7 @@ sudo rm -rf /opt/crm-hrms/releases/<old-releaseId>    # check the exact path bef
 | Symptom | Check first |
 |---|---|
 | Deploy refuses: "pending migrations" | Re-run with `--migrate` |
-| Deploy refuses: "checksum mismatch" | An already-applied migration file was edited. Restore its original content in git and add a **new** migration instead. |
+| Deploy refuses: "checksum mismatch" | An already-applied migration file was edited, or its line endings changed (CRLF↔LF counts as an edit). Restore its original bytes in git and add a **new** migration instead. Never "fix" line endings of migrations. |
 | Offline install fails | The cache doesn't match the lock file, or a package is missing. Rebuild with `-OfflineDeps` from the same commit. |
 | API won't start | `journalctl -u crm-for-hrms -n 100`; `readlink -f /opt/crm-hrms/current/server/.env`; missing env key error |
 | 502 through Nginx | API not listening on 127.0.0.1:5000, or still starting. Check `grievance_error.log`. |

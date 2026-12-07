@@ -120,11 +120,23 @@ if (-not (Test-Path (Join-Path $clientDist 'index.html') -PathType Leaf)) { thro
 if (-not (Test-Path (Join-Path $clientDist 'assets') -PathType Container)) { throw 'client dist/assets missing' }
 
 # ----------------------------------------------------------------- 4. line endings
-Write-Host '=== 4. Line-ending gate ==='
-$lfFiles = @(Get-ChildItem (Join-Path $Server 'migration') -Filter '*.sql' | ForEach-Object FullName)
-$lfFiles += @(Get-ChildItem $DeploySrc -Recurse -Include '*.sh', '*.service' | ForEach-Object FullName)
+Write-Host '=== 4. Line-ending and migration-bytes gate ==='
+# Linux scripts and units must be LF.
+$lfFiles = @(Get-ChildItem $DeploySrc -Recurse -Include '*.sh', '*.service' | ForEach-Object FullName)
 Assert-LfOnly $lfFiles
-Write-Host "OK: $($lfFiles.Count) files are LF-only"
+Write-Host "OK: $($lfFiles.Count) scripts/units are LF-only"
+# Migrations are checksummed in schema_migrations: ship exactly the committed bytes
+# (CRLF or LF as committed). .gitattributes marks them -text so Git never converts.
+$attr = (& git check-attr text -- 'server/migration/001_create_schema_migrations.sql') -join ''
+if ($attr -notmatch 'text: unset') { throw "server/migration/*.sql must be '-text' in .gitattributes (got: $attr)" }
+foreach ($m in Get-ChildItem (Join-Path $Server 'migration') -Filter '*.sql') {
+    $rel = "server/migration/$($m.Name)"
+    $committed = (& git rev-parse "HEAD:$rel" 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "Migration not committed: $rel" }
+    $onDisk = (& git hash-object -- $rel)
+    if ($committed.Trim() -ne $onDisk.Trim()) { throw "Migration bytes differ from commit (line endings?): $rel" }
+}
+Write-Host 'OK: migration files are byte-identical to the commit'
 
 # ----------------------------------------------------------------- 5. stage
 Write-Host '=== 5. Stage release tree ==='

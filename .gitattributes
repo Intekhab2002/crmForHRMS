@@ -1,7 +1,10 @@
-# Files executed or checksummed on Linux must keep LF line endings.
-# Migration checksums are stored in schema_migrations; a CRLF checkout would
-# change them and the migration runner would refuse to continue.
+# Files executed on Linux must keep LF line endings.
 *.sh       text eol=lf
-*.sql      text eol=lf
 *.service  text eol=lf
 *.ps1      text eol=crlf
+
+# Migrations are checksummed by the migration runner (schema_migrations.checksum).
+# Their bytes must never change after they are applied anywhere, so Git must not
+# convert line endings in either direction. Some files are CRLF and must stay so:
+# 016-018 were applied on SDC with CRLF bytes.
+server/migration/*.sql -text
