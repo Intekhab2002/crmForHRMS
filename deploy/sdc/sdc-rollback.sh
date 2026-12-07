@@ -25,7 +25,7 @@ NGINX_CONF="/etc/nginx/nginx.conf"
 HOST_HEADER="gad-hrms-grievance-webapp.bsdc.gov.in"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
-state() { sudo sed -n "s/^$1=//p" "$STATE_FILE" 2>/dev/null | head -1; }
+state() { sudo sed -n "s/^$1=//p" "$STATE_FILE" 2>/dev/null | awk 'NR==1'; }
 
 health() {
   for i in $(seq 1 30); do

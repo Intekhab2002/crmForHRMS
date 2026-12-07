@@ -222,7 +222,7 @@ if [[ "$DEPS" == "offline" ]]; then
   ( cd "$(dirname "$NPM_CACHE")" && grep -E "  $(basename "$NPM_CACHE")\$" SHA256SUMS | sha256sum -c --strict - ) \
     || die "npm cache checksum FAILED - re-upload"
 fi
-TOP="$(tar -tzf "$BUNDLE" | head -1 | cut -d/ -f1)"
+TOP="$(tar -tzf "$BUNDLE" | awk -F/ 'NR==1{print $1}')"   # awk reads all input: no SIGPIPE under pipefail
 [[ "$TOP" =~ ^crm-for-hrms-[0-9]{8}-[0-9]{6}-[0-9a-f]{7,}$ ]] || die "Unexpected bundle layout: $TOP"
 MANIFEST="$(tar -xzOf "$BUNDLE" "$TOP/RELEASE.json")"
 mf() { node -e 'const m=JSON.parse(process.argv[1]);const v=process.argv[2].split(".").reduce((o,k)=>o?.[k],m);console.log(v??"")' "$MANIFEST" "$1"; }
@@ -465,7 +465,7 @@ info "PASS SLA worker active"
 wait_http "http://127.0.0.1/" "Frontend via Nginx" "$HOST_HEADER" 10
 wait_http "http://127.0.0.1/login" "SPA route via Nginx" "$HOST_HEADER" 5
 wait_http "http://127.0.0.1/api/v1/health/ready" "API via Nginx" "$HOST_HEADER" 10
-asset="$(grep -oE '/assets/[^"]+\.js' "$REL/client/index.html" | head -1)"
+asset="$(grep -m1 -oE '/assets/[^"]+.js' "$REL/client/index.html" || true)"
 [[ -n "$asset" ]] && wait_http "http://127.0.0.1$asset" "JS asset via Nginx" "$HOST_HEADER" 5
 STOPPED=0
 info "Maintenance window ends at $(date +%H:%M:%S)"
