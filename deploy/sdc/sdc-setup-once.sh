@@ -66,10 +66,15 @@ echo "OK: directories ready and writable by $SVC_USER"
 # ---------------------------------------------------------------------------
 step "2. Snapshot of the legacy deployment (rollback material)"
 SNAP="$BACKUP_ROOT/app/legacy-$STAMP"
-if compgen -G "$BACKUP_ROOT/app/legacy-*/server.tar.gz" >/dev/null; then
-  echo "A legacy snapshot already exists; creating another one is harmless but skipped."
-  ls -d "$BACKUP_ROOT"/app/legacy-*
+# Snapshot dirs are root-only (they contain a copy of .env). Globs would be
+# expanded by hrmsweb's shell and see nothing, so always look inside via sudo.
+# A snapshot counts only when its .complete marker exists (written last).
+EXISTING="$(sudo find "$BACKUP_ROOT/app" -mindepth 2 -maxdepth 2 -path '*/legacy-*/.complete' -printf '%h\n' 2>/dev/null | sort | tail -1)"
+if [[ -n "$EXISTING" ]]; then
+  echo "Complete legacy snapshot already exists: $EXISTING (skipped)"
 else
+  INCOMPLETE="$(sudo find "$BACKUP_ROOT/app" -mindepth 1 -maxdepth 1 -type d -name 'legacy-*' 2>/dev/null || true)"
+  [[ -n "$INCOMPLETE" ]] && echo "Ignoring incomplete snapshot(s) from an earlier failed run: $INCOMPLETE"
   sudo install -d -o root -g root -m 700 "$SNAP"
   sudo tar -czf "$SNAP/client.tar.gz" -C "$APP_ROOT" client
   sudo tar -czf "$SNAP/server.tar.gz" --exclude='server/node_modules' -C "$APP_ROOT" server
@@ -77,10 +82,15 @@ else
   sudo cp -a /etc/systemd/system/crm-for-hrms.service "$SNAP/crm-for-hrms.service"
   sudo cp -a /etc/nginx/nginx.conf "$SNAP/nginx.conf"
   sudo sha256sum "$LEGACY_ENV" /opt/crm-hrms/server/package-lock.json | sudo tee "$SNAP/SHA256SUMS" >/dev/null
-  sudo chmod 600 "$SNAP"/*
+  sudo find "$SNAP" -type f -exec chmod 600 {} +
   sudo tar -tzf "$SNAP/client.tar.gz" >/dev/null
   sudo tar -tzf "$SNAP/server.tar.gz" >/dev/null
+  sudo test -s "$SNAP/server.env"
+  sudo test -s "$SNAP/crm-for-hrms.service"
+  sudo test -s "$SNAP/nginx.conf"
+  sudo touch "$SNAP/.complete"
   echo "OK: legacy snapshot at $SNAP"
+  sudo ls -l "$SNAP"
 fi
 
 # ---------------------------------------------------------------------------
@@ -144,7 +154,7 @@ diff <(sudo cat "$LEGACY_ENV" | sort) <(sort "$ENV_FILE") | grep -E '^[<>]' | se
 # ---------------------------------------------------------------------------
 step "6. Read-only host checks"
 sudo nginx -t
-grep -cE '^[[:space:]]*root[[:space:]]+/opt/crm-hrms/client;' /etc/nginx/nginx.conf | \
+sudo grep -cE '^[[:space:]]*root[[:space:]]+/opt/crm-hrms/client;' /etc/nginx/nginx.conf | \
   { read -r n; [[ "$n" == "1" ]] && echo "OK: exactly one legacy Nginx root line" || die "Expected exactly 1 'root /opt/crm-hrms/client;' line, found $n"; }
 systemctl is-active --quiet crm-for-hrms.service && echo "OK: live API still active (untouched)"
 df -h /opt /var | sed 's/^/  /'

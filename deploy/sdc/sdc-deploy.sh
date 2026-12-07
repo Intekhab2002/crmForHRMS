@@ -145,6 +145,7 @@ record() {
   printf '%s release=%s commit=%s prev=%s migrate=%s seed=%s deps=%s db_backup=%s result=%s\n' \
     "$(date -Is)" "${RID:-?}" "${COMMIT:-?}" "${PREV:-?}" "$MIGRATE" "$SEED" "$DEPS" "${DB_BACKUP:-none}" "$result" \
     | sudo tee -a "$DEPLOY_LOG" >/dev/null 2>&1 || true
+  sudo chmod 644 "$DEPLOY_LOG" 2>/dev/null || true   # no secrets; readable for ops
 }
 
 env_get() {
@@ -244,9 +245,11 @@ else
   PREV="LEGACY:$LEGACY_SERVER"
   wd="$(systemctl show "$API_UNIT" -p WorkingDirectory --value)"
   [[ "$wd" == "$LEGACY_SERVER" ]] || die "Unexpected legacy WorkingDirectory: $wd"
-  n="$(grep -cE "$LEGACY_ROOT_RE" "$NGINX_CONF" || true)"
+  n="$(sudo grep -cE "$LEGACY_ROOT_RE" "$NGINX_CONF" || true)"
   [[ "$n" == "1" ]] || die "Expected exactly one '$LEGACY_ROOT_LINE' in $NGINX_CONF (found $n)"
-  compgen -G "$BACKUP_ROOT/app/legacy-*/server.tar.gz" >/dev/null || die "No legacy snapshot - run sdc-setup-once.sh first"
+  # Snapshot dirs are root-only: check via sudo, never with a shell glob.
+  [[ -n "$(sudo find "$BACKUP_ROOT/app" -mindepth 2 -maxdepth 2 -path '*/legacy-*/.complete' 2>/dev/null)" ]] \
+    || die "No complete legacy snapshot - run sdc-setup-once.sh first"
   info "LEGACY layout detected -> this run performs the ONE-TIME CUTOVER"
 fi
 [[ "$REL" != "$PREV" ]] || die "Release $RID is already active"
@@ -445,8 +448,8 @@ sudo systemctl enable "$API_UNIT" "$SLA_UNIT" >/dev/null 2>&1
 
 if [[ "$FIRST" -eq 1 ]]; then
   sudo sed -i "s#^\([[:space:]]*\)${LEGACY_ROOT_LINE}#\1${NEW_ROOT_LINE}#" "$NGINX_CONF"
-  [[ "$(grep -cE "$NEW_ROOT_RE" "$NGINX_CONF" || true)" == "1" ]] || die "Nginx root not updated"
-  [[ "$(grep -cE "$LEGACY_ROOT_RE" "$NGINX_CONF" || true)" == "0" ]] || die "Legacy Nginx root still present"
+  [[ "$(sudo grep -cE "$NEW_ROOT_RE" "$NGINX_CONF" || true)" == "1" ]] || die "Nginx root not updated"
+  [[ "$(sudo grep -cE "$LEGACY_ROOT_RE" "$NGINX_CONF" || true)" == "0" ]] || die "Legacy Nginx root still present"
   sudo nginx -t || die "nginx -t failed after root change"
 fi
 
@@ -472,7 +475,7 @@ trap - ERR
 set +e
 
 # ----------------------------------------------------------------- state
-KEEP_CUTOVER="${CUTOVER_BACKUP:-$(sed -n 's/^cutover_backup=//p' "$STATE_FILE" 2>/dev/null || true)}"
+KEEP_CUTOVER="${CUTOVER_BACKUP:-$(sudo sed -n 's/^cutover_backup=//p' "$STATE_FILE" 2>/dev/null || true)}"
 sudo tee "$STATE_FILE" >/dev/null <<STATE
 current=$REL
 previous=$PREV
@@ -480,6 +483,7 @@ cutover_backup=$KEEP_CUTOVER
 db_backup=${DB_BACKUP:-}
 deployed_at=$(date -Is)
 STATE
+sudo chmod 644 "$STATE_FILE"   # no secrets; readable by rollback/ops
 date -Is > "$REL/.activated"
 record "SUCCESS"
 

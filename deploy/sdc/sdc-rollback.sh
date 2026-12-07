@@ -25,7 +25,7 @@ NGINX_CONF="/etc/nginx/nginx.conf"
 HOST_HEADER="gad-hrms-grievance-webapp.bsdc.gov.in"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
-state() { sed -n "s/^$1=//p" "$STATE_FILE" 2>/dev/null | head -1; }
+state() { sudo sed -n "s/^$1=//p" "$STATE_FILE" 2>/dev/null | head -1; }
 
 health() {
   for i in $(seq 1 30); do
@@ -70,7 +70,7 @@ switch_to() {
 case "${1:-}" in
   --list)
     echo "Active: $(readlink -f "$CURRENT" 2>/dev/null || echo 'LEGACY (no current symlink)')"
-    echo "State file:"; sed 's/^/  /' "$STATE_FILE" 2>/dev/null || echo "  (none)"
+    echo "State file:"; sudo sed 's/^/  /' "$STATE_FILE" 2>/dev/null || echo "  (none)"
     echo "Releases:"
     for d in "$RELEASES"/*/; do
       d="${d%/}"; [[ -f "$d/.staged-ok" ]] || continue
