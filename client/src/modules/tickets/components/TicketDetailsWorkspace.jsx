@@ -212,9 +212,15 @@ export default function TicketDetailsWorkspace({
   const bothUpperPanelsCollapsed =
     detailsMode === "collapsed" && lifecycleMode === "collapsed";
 
+  const hasQuickUpdate = panels.some(
+    (panel) => panel.id === "ticket-quick-update",
+  );
+
   let gridTemplateColumns = "minmax(0, 1.25fr) minmax(0, 1fr)";
 
-  if (bothUpperPanelsCollapsed) {
+  if (bothUpperPanelsCollapsed && !hasQuickUpdate) {
+    gridTemplateColumns = "4rem 4rem";
+  } else if (bothUpperPanelsCollapsed) {
     gridTemplateColumns = "4rem 4rem minmax(0, 1fr)";
   } else if (detailsMode === "collapsed") {
     gridTemplateColumns = "4rem minmax(0, 1fr)";

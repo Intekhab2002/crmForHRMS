@@ -41,6 +41,7 @@ import {
   TICKET_MODULE_CONFIG,
   TICKET_FIELD_MAP,
 } from "../../../config/ticket.config";
+import { PERMISSIONS } from "../../../config/permission.config";
 import TicketSlaCard from "../../sla/components/TicketSlaCard";
 import TicketDetailsWorkspace from "../components/TicketDetailsWorkspace";
 import TicketQuickUpdate from "../components/TicketQuickUpdate";
@@ -187,7 +188,11 @@ async function fetchTicketSnapshot(ticketId) {
 
 export default function TicketLifecyclePage() {
   const { ticketId } = useParams();
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const canReadSla = hasPermission(PERMISSIONS.SLA_READ);
+  const canUpdateTicket = hasPermission(
+    TICKET_MODULE_CONFIG.permissions.update,
+  );
   const navigate = useNavigate();
   const { success: notifySuccess, error: notifyError } = useNotification();
   const { layout, setPanelMode, resetLayout } = useTicketDetailsLayout();
@@ -356,6 +361,10 @@ export default function TicketLifecyclePage() {
   }, [refreshTicket]);
 
   useEffect(() => {
+    // The Quick Update panel is hidden without update permission, so skip
+    // fetching its option lists.
+    if (!canUpdateTicket) return undefined;
+
     let active = true;
 
     async function loadQuickUpdateOptions() {
@@ -392,7 +401,7 @@ export default function TicketLifecyclePage() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, canUpdateTicket]);
 
   useEffect(() => {
     let active = true;
@@ -697,7 +706,12 @@ export default function TicketLifecyclePage() {
         }
       />
 
-      <TicketSlaCard ticketId={ticketId} refreshKey={ticket?.updatedAt ?? null} />
+      {canReadSla ? (
+        <TicketSlaCard
+          ticketId={ticketId}
+          refreshKey={ticket?.updatedAt ?? null}
+        />
+      ) : null}
 
       {error ? <Alert severity="error">{error}</Alert> : null}
 
@@ -847,24 +861,28 @@ export default function TicketLifecyclePage() {
               </Box>
             ),
           },
-          {
-            id: "ticket-quick-update",
-            title: "Quick Update",
-            icon: <EditNoteOutlinedIcon />,
-            mode: layout.panels["ticket-quick-update"],
-            content: (
-              <TicketQuickUpdate
-                currentValues={ticket}
-                pendingValues={pendingQuickValues}
-                options={quickOptions}
-                optionsLoading={quickOptionsLoading}
-                saving={saving}
-                onValueChange={handleQuickValueChange}
-                onSave={handleQuickUpdateSave}
-                onReset={handleQuickUpdateReset}
-              />
-            ),
-          },
+          ...(canUpdateTicket
+            ? [
+                {
+                  id: "ticket-quick-update",
+                  title: "Quick Update",
+                  icon: <EditNoteOutlinedIcon />,
+                  mode: layout.panels["ticket-quick-update"],
+                  content: (
+                    <TicketQuickUpdate
+                      currentValues={ticket}
+                      pendingValues={pendingQuickValues}
+                      options={quickOptions}
+                      optionsLoading={quickOptionsLoading}
+                      saving={saving}
+                      onValueChange={handleQuickValueChange}
+                      onSave={handleQuickUpdateSave}
+                      onReset={handleQuickUpdateReset}
+                    />
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
 
