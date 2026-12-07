@@ -1,0 +1,25 @@
+[Unit]
+Description=CRM for HRMS Backend API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hrmsweb
+Group=hrmsweb
+# The release's server/.env is a symlink to /etc/crm-hrms/crm-for-hrms.env.
+# The app loads it with dotenv from the working directory.
+WorkingDirectory=/opt/crm-hrms/current/server
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/crm-hrms/current/server/dist/app.cjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

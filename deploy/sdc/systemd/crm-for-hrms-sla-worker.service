@@ -1,0 +1,29 @@
+[Unit]
+Description=CRM for HRMS SLA Worker
+After=network-online.target crm-for-hrms.service
+Wants=network-online.target
+# Stop/restart together with the API so both always run the same release.
+PartOf=crm-for-hrms.service
+
+[Service]
+Type=simple
+User=hrmsweb
+Group=hrmsweb
+WorkingDirectory=/opt/crm-hrms/current/server
+Environment=NODE_ENV=production
+# Separate log directory so two processes never rotate the same log files.
+# systemd Environment= wins over .env (dotenv does not override).
+Environment=LOG_DIRECTORY=/var/log/crm-hrms/sla-worker
+ExecStart=/usr/bin/node /opt/crm-hrms/current/server/dist/workers/slaWorker.cjs
+Restart=on-failure
+RestartSec=10
+# A worker cycle is capped at 45 s (SLA_WORKER_MAX_CYCLE_MS); allow it to finish.
+TimeoutStopSec=60
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
