@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "test:sla": "node --test src/modules/sla/utils/slaLiveClock.test.js",
+    "test:drilldown": "node --test src/modules/tickets/utils/ticketListQuery.test.js src/modules/dashboard/utils/drillDown.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

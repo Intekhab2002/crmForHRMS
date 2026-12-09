@@ -103,26 +103,80 @@ function buildTicketListWhereClause(filters = {}, parameterOffset = 0) {
       continue;
     }
 
+    const expression = definition.sqlExpression ?? `t.${definition.column}`;
+
     switch (definition.type) {
       case "uuid": {
         if (definition.multi && Array.isArray(value)) {
           const parameters = addUuidValues(value);
 
-          conditions.push(
-            `t.${definition.column} IN (${parameters.join(", ")})`,
-          );
+          conditions.push(`${expression} IN (${parameters.join(", ")})`);
         } else {
           const parameter = addValue(value);
 
-          conditions.push(`t.${definition.column} = ${parameter}::UUID`);
+          conditions.push(`${expression} = ${parameter}::UUID`);
         }
 
         break;
       }
 
+      case "uuid_any_column": {
+        const parameter = addValue([...new Set([value].flat())]);
+
+        conditions.push(
+          `(${definition.columns
+            .map((column) => `t.${column} = ANY(${parameter}::UUID[])`)
+            .join(" OR ")})`,
+        );
+
+        break;
+      }
+
+      case "lookup_code": {
+        const parameter = addValue([...new Set([value].flat())]);
+
+        conditions.push(`t.${definition.column} IN (
+          SELECT lookup.id FROM ${definition.lookupTable} lookup
+          WHERE lookup.code = ANY(${parameter}::TEXT[])
+        )`);
+
+        break;
+      }
+
+      case "presence": {
+        if (!Object.hasOwn(definition.values, value)) {
+          throw new Error(
+            `Unsupported value for ticket filter ${definition.queryKey}: ${value}`,
+          );
+        }
+
+        conditions.push(
+          `${expression} IS ${definition.values[value] ? "NOT NULL" : "NULL"}`,
+        );
+
+        break;
+      }
+
+      case "timestamp_from": {
+        conditions.push(`${expression} >= ${addValue(value)}::TIMESTAMPTZ`);
+
+        break;
+      }
+
+      case "timestamp_to": {
+        conditions.push(`${expression} < ${addValue(value)}::TIMESTAMPTZ`);
+
+        break;
+      }
+
       case "text": {
+        if (Array.isArray(value)) {
+          conditions.push(`${expression} = ANY(${addValue(value)}::TEXT[])`);
+
+          break;
+        }
+
         const parameter = addValue(value);
-        const expression = definition.sqlExpression ?? `t.${definition.column}`;
 
         if (definition.operator === "equals") {
           conditions.push(`${expression} = ${parameter}`);

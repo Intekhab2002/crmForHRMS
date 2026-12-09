@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router";
 
+/** Multi-value filters, kept in the URL as `key[]=a&key[]=b`. */
 const ARRAY_KEYS = [
   "departmentId",
   "organizationId",
@@ -13,6 +14,9 @@ const ARRAY_KEYS = [
   "slaStatus",
 ];
 
+const SCALAR_KEYS = ["periodStart", "periodEnd"];
+
+/** Dashboard filters stored in the URL, so a filtered view can be shared. */
 export function useDashboardFilters() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -22,33 +26,38 @@ export function useDashboardFilters() {
       const values = searchParams.getAll(`${key}[]`);
       if (values.length) result[key] = values;
     }
-
-    for (const key of ["periodStart", "periodEnd"]) {
+    for (const key of SCALAR_KEYS) {
       const value = searchParams.get(key);
       if (value) result[key] = value;
     }
-
     return result;
   }, [searchParams]);
 
-  function update(next) {
-    const params = new URLSearchParams(searchParams);
-
-    for (const key of [...ARRAY_KEYS, "periodStart", "periodEnd"]) {
-      params.delete(key);
-      params.delete(`${key}[]`);
-    }
-
-    for (const [key, value] of Object.entries(next || {})) {
-      if (Array.isArray(value)) {
-        value.forEach((item) => params.append(`${key}[]`, item));
-      } else if (value !== undefined && value !== null && value !== "") {
-        params.set(key, value);
-      }
-    }
-
-    setSearchParams(params, { replace: true });
-  }
+  const update = useCallback(
+    (next) => {
+      setSearchParams(
+        (current) => {
+          const params = new URLSearchParams(current);
+          for (const key of [...ARRAY_KEYS, ...SCALAR_KEYS]) {
+            params.delete(key);
+            params.delete(`${key}[]`);
+          }
+          for (const [key, value] of Object.entries(next || {})) {
+            if (Array.isArray(value)) {
+              value.forEach((item) => params.append(`${key}[]`, item));
+            } else if (value !== undefined && value !== null && value !== "") {
+              params.set(key, value);
+            }
+          }
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   return { filters, update };
 }
+
+export default useDashboardFilters;

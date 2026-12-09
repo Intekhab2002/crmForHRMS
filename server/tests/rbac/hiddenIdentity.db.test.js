@@ -60,8 +60,8 @@ before(async () => {
     tickets: (await load("src/modules/tickets/ticket.repository.js")).default,
     comments: (await load("src/modules/ticketComments/ticketComment.repository.js")).default,
     lifecycle: (await load("src/modules/tickets/ticketLifecycle.repository.js")).default,
-    ticketDashboard: (await load("src/modules/dashboard/queries/ticketDashboard.query.js")).default,
-    managementDashboard: await load("src/modules/dashboard/queries/managementDashboard.query.js"),
+    professionalDashboard: (await load("src/modules/dashboard/queries/professional.query.js")).default,
+    slaRunDashboard: (await load("src/modules/dashboard/queries/slaRun.query.js")).default,
     exports: await load("src/modules/tickets/export/ticketExport.repository.js"),
     hidden: await load("src/modules/rbac/hiddenIdentity.js"),
   };
@@ -162,14 +162,14 @@ scenario("ticket detail, comments and history show System instead", async ({ rep
 
 scenario("dashboards and export never reveal the Developer", async ({ repos, tx, pool, client, ticket }) => {
   assertNoLeak(
-    await repos.ticketDashboard.fetchTicketDimensionDistribution("assignedTo", {}, tx),
+    await repos.professionalDashboard.fetchDimensionDistribution("assignedTo", {}, tx),
     "assigned-to dashboard",
   );
   assertNoLeak(
-    await repos.ticketDashboard.fetchTicketDimensionDistribution("createdBy", {}, tx),
+    await repos.professionalDashboard.fetchDimensionDistribution("createdBy", {}, tx),
     "created-by dashboard",
   );
-  assertNoLeak(await repos.managementDashboard.fetchSlaByAgent({}, tx), "SLA by agent");
+  assertNoLeak(await repos.slaRunDashboard.fetchSlaByAgent({}, tx), "SLA by agent");
 
   // The export reads through the pool; route it to this transaction.
   const original = pool.query.bind(pool);

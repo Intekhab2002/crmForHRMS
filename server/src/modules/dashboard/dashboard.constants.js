@@ -43,6 +43,8 @@ export const DASHBOARD_PERMISSION = Object.freeze({
 
 export const DASHBOARD_LAYOUT_VERSION = 3;
 
+export const DASHBOARD_GRID_COLUMNS = 12;
+
 export const VISUALIZATION = Object.freeze({
   KPI: "kpi",
   DONUT: "donut",
@@ -58,6 +60,7 @@ export const METRIC_UNIT = Object.freeze({
   COUNT: "count",
   PERCENT: "percent",
   MINUTES: "minutes",
+  SCORE: "score",
 });
 
 export default Object.freeze({
@@ -65,6 +68,7 @@ export default Object.freeze({
   DASHBOARD_TYPES,
   DASHBOARD_PERMISSION,
   DASHBOARD_LAYOUT_VERSION,
+  DASHBOARD_GRID_COLUMNS,
   VISUALIZATION,
   METRIC_UNIT,
 });

@@ -1,199 +1,70 @@
+/**
+ * Dashboard orchestration: access checks, layout resolution and metric
+ * execution. What a dashboard contains lives in ./dashboards, what a metric
+ * computes lives in ./metrics/catalog.
+ */
 import AppError from "../../helpers/AppError.js";
 import logger from "../../config/logger.js";
-import { DASHBOARD_CONFIG } from "./dashboard.config.js";
-import {
-  DASHBOARD_TYPES,
-  DASHBOARD_LAYOUT_VERSION,
-} from "./dashboard.constants.js";
-import metrics from "./dashboard.metrics.js";
-import layoutRepository from "./dashboard.layout.repository.js";
-import { layoutSchema } from "./dashboard.validator.js";
+import { DASHBOARDS, getDashboardDefinition } from "./dashboards/index.js";
+import layoutService from "./layout/layout.service.js";
+import { createMetricContext } from "./metrics/metricContext.js";
+import metricRegistry from "./metrics/metricRegistry.js";
 
-function assertDashboardType(dashboardType) {
-  if (!DASHBOARD_TYPES.includes(dashboardType)) {
-    throw AppError.notFound(`Dashboard '${dashboardType}' was not found.`);
-  }
-  return DASHBOARD_CONFIG[dashboardType];
-}
+const FILTER_KEYS = [
+  "departmentId", "organizationId", "assignedUserId", "priority",
+  "severity", "category", "status", "slaPolicyId", "slaStatus",
+];
 
 function normalizeFilters(input = {}) {
-  return Object.freeze({  
+  const filters = {
     periodStart: input.periodStart || null,
     periodEnd: input.periodEnd || null,
-    departmentId: input.departmentId || [],
-    organizationId: input.organizationId || [],
-    assignedUserId: input.assignedUserId || [],
-    priority: input.priority || [],
-    severity: input.severity || [],
-    category: input.category || [],
-    status: input.status || [],
-    slaPolicyId: input.slaPolicyId || [],
-    slaStatus: input.slaStatus || [],
-  });
+  };
+  for (const key of FILTER_KEYS) filters[key] = input[key] ?? [];
+  return Object.freeze(filters);
 }
 
-const DASHBOARD_GRID_COLUMNS = 12;
-
-function defaultLayout(config) {
-  const widgets = [];
-  let cursorX = 0;
-  let cursorY = 0;
-  let rowHeight = 0;
-
-  for (const widget of config.defaultWidgets) {
-    const width = Math.min(
-      Math.max(Number(widget.w) || 1, Number(widget.minW) || 1),
-      DASHBOARD_GRID_COLUMNS,
-    );
-
-    const height = Math.max(Number(widget.h) || 1, Number(widget.minH) || 1);
-
-    if (cursorX > 0 && cursorX + width > DASHBOARD_GRID_COLUMNS) {
-      cursorX = 0;
-      cursorY += rowHeight;
-      rowHeight = 0;
-    }
-
-    widgets.push({
-      ...widget,
-      x: cursorX,
-      y: cursorY,
-      w: width,
-      h: height,
-    });
-
-    cursorX += width;
-    rowHeight = Math.max(rowHeight, height);
-
-    if (cursorX >= DASHBOARD_GRID_COLUMNS) {
-      cursorX = 0;
-      cursorY += rowHeight;
-      rowHeight = 0;
-    }
+function requireDashboard(dashboardType, permissions) {
+  const dashboard = getDashboardDefinition(dashboardType);
+  if (!dashboard) {
+    throw AppError.notFound(`Dashboard '${dashboardType}' was not found.`);
   }
+  if (!permissions.includes(dashboard.permission)) {
+    throw AppError.forbidden("You do not have access to this dashboard.");
+  }
+  return dashboard;
+}
 
+const canSee = (permissions) => (metric) => metric && permissions.includes(metric.permission);
+
+/** Add display fields and drop widgets whose metric the user cannot see. */
+function presentLayout(dashboard, { source, layout }, permissions) {
+  const visible = canSee(permissions);
   return {
-    version: DASHBOARD_LAYOUT_VERSION,
-    widgets,
+    version: dashboard.layoutVersion,
+    dashboardType: dashboard.code,
+    source,
+    layout: {
+      version: layout.version,
+      widgets: layout.widgets.flatMap((widget) => {
+        const metric = metricRegistry.getMetric(widget.id);
+        return visible(metric)
+          ? [{ ...widget, label: metric.name, visualization: metric.visualization }]
+          : [];
+      }),
+    },
   };
 }
 
-function rectanglesOverlap(a, b) {
-  return (
-    a.x < b.x + b.w &&
-    a.x + a.w > b.x &&
-    a.y < b.y + b.h &&
-    a.y + a.h > b.y
-  );
-}
-
-function isValidLayoutGeometry(widgets) {
-  const seen = new Set();
-
-  for (const widget of widgets) {
-    if (seen.has(widget.id)) return false;
-    seen.add(widget.id);
-
-    if (
-      !Number.isInteger(widget.x) ||
-      !Number.isInteger(widget.y) ||
-      !Number.isInteger(widget.w) ||
-      !Number.isInteger(widget.h) ||
-      widget.x < 0 ||
-      widget.y < 0 ||
-      widget.w < 1 ||
-      widget.w > 12 ||
-      widget.h < 1 ||
-      widget.h > 100 ||
-      widget.x + widget.w > 12 ||
-      (widget.minW !== undefined && widget.minW > widget.w) ||
-      (widget.minH !== undefined && widget.minH > widget.h)
-    ) {
-      return false;
-    }
-  }
-
-  const visible = widgets.filter((widget) => widget.visible !== false);
-  for (let i = 0; i < visible.length; i += 1) {
-    for (let j = i + 1; j < visible.length; j += 1) {
-      if (rectanglesOverlap(visible[i], visible[j])) return false;
-    }
-  }
-
-  return true;
-}
-
-function validateSavedLayout(saved, config) {
-  if (!saved?.layout_json) return null;
-
-  let parsed;
-  try {
-    parsed = typeof saved.layout_json === "string"
-      ? JSON.parse(saved.layout_json)
-      : saved.layout_json;
-  } catch {
-    return null;
-  }
-
-  if (
-    !parsed ||
-    parsed.version !== config.layoutVersion ||
-    !Array.isArray(parsed.widgets)
-  ) {
-    return null;
-  }
-
-  const defaults = defaultLayout(config).widgets;
-  const defaultsById = new Map(
-    defaults.map((widget) => [widget.id, widget]),
-  );
-
-  const savedWidgets = [];
-  const seen = new Set();
-
-  for (const widget of parsed.widgets) {
-    if (
-      !widget ||
-      typeof widget.id !== "string" ||
-      !defaultsById.has(widget.id) ||
-      seen.has(widget.id)
-    ) {
-      return null;
-    }
-
-    seen.add(widget.id);
-    savedWidgets.push({
-      ...defaultsById.get(widget.id),
-      ...widget,
-    });
-  }
-
-  if (!isValidLayoutGeometry(savedWidgets)) return null;
-
-  for (const defaultWidget of defaults) {
-    if (!seen.has(defaultWidget.id)) {
-      savedWidgets.push(defaultWidget);
-    }
-  }
-
-  // Existing saved widget positions were validated. New defaults are laid out
-  // by defaultLayout(config), so they retain a valid configured position.
-  return {
-    version: config.layoutVersion,
-    widgets: savedWidgets,
-  };
-}
-
-async function buildMetricContext({ filters, actorUserId, tx }) {
-  return {
-    filters,
-    actorUserId,
-    tx,
-  };
-}
+const dashboardSummary = (dashboard) => ({
+  code: dashboard.code,
+  name: dashboard.name,
+  description: dashboard.description,
+  permissions: [dashboard.permission],
+});
 
 export async function getAvailableDashboards({ permissions = [] }) {
-  return Object.values(DASHBOARD_CONFIG)
+  return Object.values(DASHBOARDS)
     .filter((dashboard) => permissions.includes(dashboard.permission))
     .map((dashboard) => ({
       code: dashboard.code,
@@ -202,278 +73,90 @@ export async function getAvailableDashboards({ permissions = [] }) {
     }));
 }
 
-export async function getDashboard({
-  dashboardType,
-  filters: inputFilters,
-  permissions,
-  actorUserId,
-  tx = null,
-}) {
-  const config = assertDashboardType(dashboardType);
+/**
+ * Compute a dashboard. By default only the visible widgets of the user's
+ * layout are computed; `filters.widgets` requests a specific set instead
+ * (used when the user enables a hidden widget).
+ */
+export async function getDashboard({ dashboardType, filters: input, permissions, actorUserId, tx = null }) {
+  const dashboard = requireDashboard(dashboardType, permissions);
+  const resolved = await layoutService.resolveLayout(dashboard, actorUserId, tx);
+  const layout = presentLayout(dashboard, resolved, permissions);
 
-  if (!permissions.includes(config.permission)) {
-    throw AppError.forbidden("You do not have access to this dashboard.");
-  }
+  const available = new Set(layout.layout.widgets.map((widget) => widget.id));
+  const requested = input?.widgets?.length
+    ? input.widgets.filter((id) => available.has(id))
+    : layout.layout.widgets.filter((widget) => widget.visible !== false).map((widget) => widget.id);
 
-  const filters = normalizeFilters(inputFilters);
-  const definitions = metrics
-    .getMetricsForDashboard(dashboardType)
-    .filter((definition) => permissions.includes(definition.permission));
-
-  const metricContext = await buildMetricContext({
-    filters,
-    actorUserId,
-    tx,
-  });
-
+  const filters = normalizeFilters(input);
+  const ctx = createMetricContext({ filters, actorUserId, tx });
   const startedAt = Date.now();
 
-  const results = await Promise.all(
-    definitions.map(async (definition) => {
-      const metricStarted = Date.now();
-
-      try {
-        const data = await metrics.executeMetric(
-          definition.code,
-          metricContext,
-        );
-        logger.info("dashboard_metric_executed", {
-          dashboardType,
-          metricCode: definition.code,
-          durationMs: Date.now() - metricStarted,
-          actorUserId,
-        });
-        return data;
-      } catch (error) {
+  const metrics = await Promise.all(
+    requested.map((code) =>
+      metricRegistry.executeMetricSafely(metricRegistry.getMetric(code), ctx, (definition, error) =>
         logger.error("dashboard_metric_failed", {
           dashboardType,
           metricCode: definition.code,
-          durationMs: Date.now() - metricStarted,
           actorUserId,
           error: error.message,
           stack: error.stack,
-        });
-
-        return {
-          code: definition.code,
-          label: definition.name,
-          description: definition.description ?? null,
-          value: null,
-          unit: null,
-          trend: null,
-          visualization: definition.visualization,
-          data: null,
-          drillDown: null,
-          metadata: {
-            error: {
-              code: "METRIC_QUERY_FAILED",
-              message: "Metric data is temporarily unavailable.",
-            },
-            definition: {
-              code: definition.code,
-              description: definition.description ?? null,
-              filters: definition.filters ?? [],
-              timePeriod: definition.timePeriod ?? null,
-              visualization: definition.visualization,
-              calculation: definition.calculation ?? null,
-              interpretation: definition.interpretation ?? null,
-              dataSource: definition.dataSource ?? null,
-              idealValue: definition.idealValue ?? null,
-              target: definition.target ?? null,
-              belowTarget: definition.belowTarget ?? null,
-              aboveTarget: definition.aboveTarget ?? null,
-            },
-          },
-        };
-      }
-    }),
+        }),
+      ),
+    ),
   );
 
   logger.info("dashboard_requested", {
     dashboardType,
     actorUserId,
+    metricCount: metrics.length,
     durationMs: Date.now() - startedAt,
   });
 
   return {
-    dashboard: {
-      code: config.code,
-      name: config.name,
-      permissions: [config.permission],
-    },
+    dashboard: dashboardSummary(dashboard),
     filters,
     generatedAt: new Date().toISOString(),
-    metrics: results.filter(Boolean),
-    layout: defaultLayout(config),
-  };
-}
-
-export async function getMetric({
-  dashboardType,
-  metricCode,
-  filters: inputFilters,
-  permissions,
-  actorUserId,
-  tx = null,
-}) {
-  const config = assertDashboardType(dashboardType);
-
-  if (!permissions.includes(config.permission)) {
-    throw AppError.forbidden("You do not have access to this dashboard.");
-  }
-
-  const definition = metrics.getMetric(metricCode);
-
-  if (!definition || !definition.dashboardTypes.includes(dashboardType)) {
-    throw AppError.notFound(
-      `Metric '${metricCode}' was not found for this dashboard.`,
-    );
-  }
-
-  if (!permissions.includes(definition.permission)) {
-    throw AppError.forbidden("You do not have access to this metric.");
-  }
-
-  const filters = normalizeFilters(inputFilters);
-  const data = await metrics.executeMetric(metricCode, {
-    filters,
-    actorUserId,
-    tx,
-  });
-
-  return {
-    dashboard: {
-      code: config.code,
-      name: config.name,
-      permissions: [config.permission],
-    },
-    filters,
-    generatedAt: new Date().toISOString(),
-    metric: data,
-  };
-}
-
-export async function getLayout({
-  dashboardType,
-  userId,
-  permissions,
-  tx = null,
-}) {
-  const config = assertDashboardType(dashboardType);
-
-  if (!permissions.includes(config.permission)) {
-    throw AppError.forbidden("You do not have access to this dashboard.");
-  }
-
-  const saved = await layoutRepository.findByUserAndType(
-    userId,
-    dashboardType,
-    tx,
-  );
-  const layout = validateSavedLayout(saved, config) || defaultLayout(config);
-
-  return {
-    version: config.layoutVersion,
-    dashboardType,
-    source: saved ? "user" : "default",
+    metrics,
     layout,
   };
 }
 
-export async function saveLayout({
-  dashboardType,
-  userId,
-  permissions,
-  layout,
-  tx = null,
-}) {
-  const config = assertDashboardType(dashboardType);
+export async function getMetric({ dashboardType, metricCode, filters: input, permissions, actorUserId, tx = null }) {
+  const dashboard = requireDashboard(dashboardType, permissions);
+  const definition = metricRegistry.getMetric(metricCode);
 
-  if (!permissions.includes(config.permission)) {
-    throw AppError.forbidden("You do not have access to this dashboard.");
+  if (!definition || !dashboard.widgets.some((widget) => widget.id === metricCode)) {
+    throw AppError.notFound(`Metric '${metricCode}' was not found for this dashboard.`);
+  }
+  if (!permissions.includes(definition.permission)) {
+    throw AppError.forbidden("You do not have access to this metric.");
   }
 
-  const parsed = layoutSchema.safeParse(layout);
-  if (!parsed.success) {
-    throw AppError.badRequest("The dashboard layout is invalid.", {
-      errors: parsed.error.issues.map((issue) => ({
-        path: issue.path.join("."),
-        message: issue.message,
-      })),
-      code: "INVALID_DASHBOARD_LAYOUT",
-    });
-  }
-
-  if (parsed.data.version !== config.layoutVersion) {
-    throw AppError.badRequest("The dashboard layout version is not supported.", {
-      code: "INVALID_DASHBOARD_LAYOUT_VERSION",
-    });
-  }
-
-  const allowedIds = new Set(config.defaultWidgets.map((widget) => widget.id));
-  for (const widget of parsed.data.widgets) {
-    if (!allowedIds.has(widget.id)) {
-      throw AppError.badRequest(
-        `Widget '${widget.id}' is not configured for this dashboard.`,
-        { code: "UNKNOWN_DASHBOARD_WIDGET" },
-      );
-    }
-  }
-
-  if (!isValidLayoutGeometry(parsed.data.widgets)) {
-    throw AppError.badRequest(
-      "The dashboard layout contains invalid dimensions or overlapping visible widgets.",
-      { code: "INVALID_DASHBOARD_LAYOUT_GEOMETRY" },
-    );
-  }
-
-  const normalized = {
-    version: config.layoutVersion,
-    widgets: parsed.data.widgets.map((widget) => ({ ...widget })),
-  };
-
-  const saved = await layoutRepository.upsert(
-    {
-      userId,
-      dashboardType,
-      layoutVersion: config.layoutVersion,
-      layoutJson: normalized,
-    },
-    tx,
-  );
+  const filters = normalizeFilters(input);
+  const ctx = createMetricContext({ filters, actorUserId, tx });
 
   return {
-    version: config.layoutVersion,
-    dashboardType,
-    source: "user",
-    layout: {
-      version: saved.layout_version,
-      widgets: saved.layout_json.widgets ?? saved.layout_json,
-    },
+    dashboard: dashboardSummary(dashboard),
+    filters,
+    generatedAt: new Date().toISOString(),
+    metric: await metricRegistry.executeMetric(definition, ctx),
   };
 }
 
+export async function getLayout({ dashboardType, userId, permissions, tx = null }) {
+  const dashboard = requireDashboard(dashboardType, permissions);
+  return presentLayout(dashboard, await layoutService.resolveLayout(dashboard, userId, tx), permissions);
+}
 
-export async function resetLayout({
-  dashboardType,
-  userId,
-  permissions,
-  tx = null,
-}) {
-  const config = assertDashboardType(dashboardType);
+export async function saveLayout({ dashboardType, userId, permissions, layout, tx = null }) {
+  const dashboard = requireDashboard(dashboardType, permissions);
+  return presentLayout(dashboard, await layoutService.saveLayout(dashboard, userId, layout, tx), permissions);
+}
 
-  if (!permissions.includes(config.permission)) {
-    throw AppError.forbidden("You do not have access to this dashboard.");
-  }
-
-  await layoutRepository.remove(userId, dashboardType, tx);
-
-  return {
-    version: config.layoutVersion,
-    dashboardType,
-    source: "default",
-    layout: defaultLayout(config),
-  };
+export async function resetLayout({ dashboardType, userId, permissions, tx = null }) {
+  const dashboard = requireDashboard(dashboardType, permissions);
+  return presentLayout(dashboard, await layoutService.resetLayout(dashboard, userId, tx), permissions);
 }
 
 export default Object.freeze({

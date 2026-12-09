@@ -60,6 +60,27 @@ const dateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected a valid date in YYYY-MM-DD format.");
 
+/** Accept `?key=a` and `?key=a&key=b` alike as a de-duplicated array. */
+const queryArraySchema = (itemSchema, max = 100) =>
+  z.preprocess(
+    (value) =>
+      value === undefined
+        ? undefined
+        : [...new Set(Array.isArray(value) ? value : [value])],
+    z.array(itemSchema).min(1).max(max),
+  );
+
+const lookupCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Z0-9_]{1,50}$/, "Expected an upper-case lookup code.");
+
+const timestampSchema = z.iso.datetime({ offset: true });
+
+const ASSIGNMENT_STATES = Object.keys(
+  TICKET_CONFIG.listFilterDefinitions.assignment.values,
+);
+
 const columnFilterItemSchema = z
   .object({
     field: z.string().trim().min(1).max(100),
@@ -231,7 +252,22 @@ const ticketListFilterSchema = z
 
     letterNo: z.string().trim().max(100).optional(),
 
-    priority: z.string().trim().max(50).optional(),
+    priority: z
+      .union([
+        z.string().trim().max(50),
+        queryArraySchema(z.string().trim().min(1).max(50), 20),
+      ])
+      .optional(),
+
+    /*
+     * Deep-link filters (dashboard drill-downs, shared URLs)
+     */
+    statusCode: queryArraySchema(lookupCodeSchema, 20).optional(),
+    assignment: z.enum(ASSIGNMENT_STATES).optional(),
+    involvedUserId: uuidArraySchema.optional(),
+    slaPolicyId: uuidArraySchema.optional(),
+    createdAfter: timestampSchema.optional(),
+    createdBefore: timestampSchema.optional(),
 
     mobileNumber: z.string().trim().max(30).optional(),
 
@@ -352,6 +388,18 @@ const ticketListQuerySchema = ticketListFilterSchema
         code: "custom",
         path: ["createdFrom"],
         message: "createdFrom must not be later than createdTo.",
+      });
+    }
+
+    if (
+      value.createdAfter &&
+      value.createdBefore &&
+      new Date(value.createdAfter) >= new Date(value.createdBefore)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["createdAfter"],
+        message: "createdAfter must be earlier than createdBefore.",
       });
     }
 

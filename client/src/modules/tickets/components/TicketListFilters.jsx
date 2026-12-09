@@ -42,6 +42,15 @@ export default function TicketListFilters({
     createInitialValues(filters),
   );
 
+  // Applied filters can change while the dialog is closed (URL navigation,
+  // drill-downs, removed chips): start each edit from the current filters.
+  const [draftSource, setDraftSource] = useState(filters);
+
+  if (open && draftSource !== filters) {
+    setDraftSource(filters);
+    setDraftFilters(createInitialValues(filters));
+  }
+
   const [options, setOptions] = useState({});
   const [loadingKeys, setLoadingKeys] = useState({});
   const [loadError, setLoadError] = useState("");

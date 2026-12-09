@@ -1,4 +1,5 @@
-import { Typography } from "@mui/material";
+import DashboardView from "./DashboardView";
+
 export default function ExecutiveDashboard() {
-  return <Typography color="text.secondary">Executive dashboard widgets are registered next; no placeholder metrics are fabricated.</Typography>;
+  return <DashboardView type="executive" />;
 }

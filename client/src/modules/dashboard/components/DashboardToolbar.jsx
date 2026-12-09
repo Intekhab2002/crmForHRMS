@@ -1,82 +1,54 @@
 import { useState } from "react";
-import {
-  Alert,
-  Button,
-  Stack,
-  Typography,
-} from "@mui/material";
+import { Alert, Button, Stack, Typography } from "@mui/material";
+import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
-import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import WidgetsOutlinedIcon from "@mui/icons-material/WidgetsOutlined";
 
 import DashboardCustomizeMenu from "./DashboardCustomizeMenu";
 
+function subtitle({ generatedAt, saving, refreshing }) {
+  const parts = [generatedAt ? `Updated ${new Date(generatedAt).toLocaleString()}` : "Loading dashboard"];
+  if (refreshing) parts.push("Refreshing…");
+  if (saving) parts.push("Saving layout…");
+  return parts.join(" · ");
+}
+
 export default function DashboardToolbar({
   title,
+  description,
   generatedAt,
   onRefresh,
-  onReset,
   refreshing = false,
-  saving = false,
-  isCustomizing = false,
-  onStartCustomization,
-  onFinishCustomization,
-  widgets = [],
-  metrics = [],
+  layoutState,
   onToggleWidget,
-  saveError = "",
+  onReset,
 }) {
   const [menuAnchor, setMenuAnchor] = useState(null);
+  const { layout, saving, saveError, isCustomizing, startCustomization, finishCustomization } = layoutState;
+  const widgets = layout?.widgets ?? [];
 
-  const labeledWidgets = widgets.map((widget) => ({
-    ...widget,
-    label:
-      widget.label ??
-      metrics.find((metric) => metric.code === widget.id)?.label ??
-      metrics.find((metric) => metric.code === widget.id)?.name ??
-      widget.id,
-  }));
-
-  const handleCustomizationClick = () => {
-    if (isCustomizing) {
-      setMenuAnchor(null);
-      onFinishCustomization?.();
-      return;
-    }
-
-    onStartCustomization?.();
+  const toggleCustomizing = () => {
+    if (!isCustomizing) return startCustomization();
+    setMenuAnchor(null);
+    finishCustomization();
   };
 
   return (
     <Stack spacing={1.25} sx={{ minWidth: 0 }}>
-      <Stack
-        direction="row"
-        alignItems="center"
-        justifyContent="space-between"
-        gap={2}
-        flexWrap="wrap"
-      >
+      <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2} flexWrap="wrap">
         <Stack sx={{ minWidth: 0 }}>
           <Typography variant="h5" fontWeight={800}>
             {title}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            {generatedAt
-              ? `Updated ${new Date(generatedAt).toLocaleString()}`
-              : "Loading dashboard"}
-            {saving ? " · Saving layout…" : ""}
+            {description ? `${description} · ` : ""}
+            {subtitle({ generatedAt, saving, refreshing })}
           </Typography>
         </Stack>
 
-        <Stack
-          direction="row"
-          spacing={1}
-          useFlexGap
-          flexWrap="wrap"
-          alignItems="center"
-        >
+        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
           {isCustomizing && (
             <Button
               variant="outlined"
@@ -88,17 +60,15 @@ export default function DashboardToolbar({
               Manage widgets
             </Button>
           )}
-
           <Button
             variant={isCustomizing ? "contained" : "outlined"}
             size="small"
             startIcon={isCustomizing ? <CheckRoundedIcon /> : <TuneRoundedIcon />}
-            onClick={handleCustomizationClick}
-            disabled={saving}
+            onClick={toggleCustomizing}
+            disabled={!layout}
           >
-            {isCustomizing ? "Done" : "Customize layout"}
+            {isCustomizing ? "Done" : "Customize"}
           </Button>
-
           <Button
             variant="outlined"
             size="small"
@@ -108,22 +78,25 @@ export default function DashboardToolbar({
           >
             Refresh
           </Button>
-
-          <Button
-            variant="text"
-            size="small"
-            startIcon={<RestartAltRoundedIcon />}
-            onClick={onReset}
-            disabled={saving}
-          >
-            Reset layout
-          </Button>
+          {isCustomizing && (
+            <Button
+              variant="text"
+              size="small"
+              color="inherit"
+              startIcon={<RestartAltRoundedIcon />}
+              onClick={onReset}
+              disabled={saving}
+            >
+              Reset to default
+            </Button>
+          )}
         </Stack>
       </Stack>
 
       {isCustomizing && (
         <Alert severity="info" variant="outlined">
-          Drag cards using their handle. Resize from a bottom corner. Your layout is saved automatically; select Done when you finish.
+          Drag cards by their handle and resize them from a bottom corner. Use “Manage widgets” to
+          show or hide cards. Changes are saved automatically.
         </Alert>
       )}
 
@@ -135,9 +108,8 @@ export default function DashboardToolbar({
 
       <DashboardCustomizeMenu
         anchorEl={menuAnchor}
-        open={Boolean(menuAnchor)}
         onClose={() => setMenuAnchor(null)}
-        widgets={labeledWidgets}
+        widgets={widgets}
         onToggle={onToggleWidget}
       />
     </Stack>

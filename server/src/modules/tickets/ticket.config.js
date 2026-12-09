@@ -691,6 +691,52 @@ const listFilterDefinitions = Object.freeze({
     operator: "equals",
   }),
 
+  /*
+   * Filters used by deep links (dashboard drill-downs, shared URLs).
+   * They express ticket sets the dashboard measures that the UUID
+   * lookups above cannot: stable status codes, assignment state,
+   * "involving a user" and timestamp-precise creation windows.
+   */
+  status_code: Object.freeze({
+    queryKey: "statusCode",
+    column: "status_id",
+    type: "lookup_code",
+    lookupTable: "ticket_statuses",
+  }),
+
+  assignment: Object.freeze({
+    queryKey: "assignment",
+    column: "assigned_user_id",
+    type: "presence",
+    values: Object.freeze({ ASSIGNED: true, UNASSIGNED: false }),
+  }),
+
+  involved_user: Object.freeze({
+    queryKey: "involvedUserId",
+    columns: Object.freeze(["created_by_user_id", "assigned_user_id"]),
+    type: "uuid_any_column",
+  }),
+
+  sla_policy: Object.freeze({
+    queryKey: "slaPolicyId",
+    sqlExpression: "ts.sla_policy_id",
+    type: "uuid",
+    operator: "equals",
+    multi: true,
+  }),
+
+  created_after: Object.freeze({
+    queryKey: "createdAfter",
+    column: "created_at",
+    type: "timestamp_from",
+  }),
+
+  created_before: Object.freeze({
+    queryKey: "createdBefore",
+    column: "created_at",
+    type: "timestamp_to",
+  }),
+
   expected_resolution_date_from: Object.freeze({
     queryKey: "expectedResolutionDateFrom",
     column: "expected_resolution_date",

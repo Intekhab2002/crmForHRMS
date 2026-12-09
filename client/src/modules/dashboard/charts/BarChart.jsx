@@ -1,142 +1,66 @@
 import { useMemo } from "react";
 import { Box } from "@mui/material";
-import { alpha, useTheme } from "@mui/material/styles";
+import { useTheme } from "@mui/material/styles";
 import {
   Bar,
   BarChart as RechartsBarChart,
   CartesianGrid,
-  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
-  Cell,
 } from "recharts";
 
-import { getChartPalette, getChartData } from "./chart.utils";
+import ChartLegend from "./ChartLegend";
+import { useHiddenSeries } from "../hooks/useHiddenSeries";
+import ChartTooltip from "./ChartTooltip";
+import { CHROME, seriesColor } from "./chartColors";
+import {
+  formatCount,
+  getChartData,
+  getRowSelection,
+  getSeries,
+  getXAxisKey,
+  truncateLabel,
+} from "./chart.utils";
 
 const HORIZONTAL_THRESHOLD = 10;
-const ROW_HEIGHT = 32;
-const MIN_CHART_HEIGHT = 260;
+const ROW_HEIGHT = 30;
+const MIN_CHART_HEIGHT = 240;
 const MAX_CHART_HEIGHT = 460;
+const MAX_BAR = 24;
+const RADIUS = 4;
 
-function getSeries(metric, data) {
-  const configured = metric?.metadata?.chart?.series;
-
-  if (Array.isArray(configured) && configured.length) {
-    return configured;
-  }
-
-  if (!data.length) return [];
-
-  const xAxisKey = metric?.metadata?.chart?.xAxisKey || "label";
-  const excluded = new Set([xAxisKey, "key", "label"]);
-
-  return Object.keys(data[0])
-    .filter((key) => !excluded.has(key))
-    .filter((key) =>
-      data.some(
-        (row) => typeof row?.[key] === "number" && Number.isFinite(row[key]),
-      ),
-    )
-    .map((dataKey) => ({
-      dataKey,
-      name: dataKey,
-    }));
-}
-
-function formatLabel(value, maxLength = 22) {
-  const label = String(value ?? "");
-  return label.length > maxLength ? `${label.slice(0, maxLength - 1)}…` : label;
-}
-
-function ChartTooltip({ active, payload, label, theme }) {
-  if (!active || !payload?.length) return null;
-
-  return (
-    <Box
-      sx={{
-        minWidth: 140,
-        p: 1.25,
-        bgcolor: "background.paper",
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 2,
-        boxShadow: theme.shadows[4],
-      }}
-    >
-      <Box
-        sx={{
-          mb: 0.75,
-          fontSize: 12,
-          fontWeight: 700,
-          color: "text.primary",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {label}
-      </Box>
-
-      {payload.map((item) => (
-        <Box
-          key={item.dataKey}
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 2,
-            py: 0.25,
-            fontSize: 12,
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-            <Box
-              sx={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                bgcolor: item.color,
-                flexShrink: 0,
-              }}
-            />
-            <Box sx={{ color: "text.secondary" }}>{item.name}</Box>
-          </Box>
-
-          <Box sx={{ fontWeight: 700, color: "text.primary" }}>
-            {item.value}
-          </Box>
-        </Box>
-      ))}
-    </Box>
-  );
-}
-
-export default function BarChart({ metric }) {
+/**
+ * Bars and columns. One series is one color (bar length already encodes the
+ * value); several series get a toggle legend. Many categories switch to
+ * horizontal bars so their labels stay readable.
+ */
+export default function BarChart({ metric, onSelectRow }) {
   const theme = useTheme();
   const data = getChartData(metric);
-
-  const palette = useMemo(() => getChartPalette(theme), [theme]);
+  const selection = getRowSelection(metric, onSelectRow);
+  const { hidden, toggle } = useHiddenSeries();
 
   const chartConfig = metric?.metadata?.chart ?? {};
-  const xAxisKey = chartConfig.xAxisKey || "label";
-  const series = getSeries(metric, data);
+  const xAxisKey = getXAxisKey(metric, data);
+  const series = useMemo(
+    () => getSeries(metric, data, xAxisKey).map((item, index) => ({ ...item, color: seriesColor(item, index) })),
+    [metric, data, xAxisKey],
+  );
+  const seriesByKey = useMemo(() => new Map(series.map((item) => [item.dataKey, item])), [series]);
 
   const horizontal =
     chartConfig.orientation === "horizontal" ||
-    (chartConfig.orientation !== "vertical" &&
-      data.length >= HORIZONTAL_THRESHOLD);
+    (chartConfig.orientation !== "vertical" && data.length >= HORIZONTAL_THRESHOLD);
 
   const chartHeight = horizontal
-    ? Math.min(
-        MAX_CHART_HEIGHT,
-        Math.max(MIN_CHART_HEIGHT, data.length * ROW_HEIGHT + 76),
-      )
-    : 300;
+    ? Math.min(MAX_CHART_HEIGHT, Math.max(MIN_CHART_HEIGHT, data.length * ROW_HEIGHT + 40))
+    : 270;
 
-  const formatValue = (value) =>
-    Number.isFinite(Number(value))
-      ? new Intl.NumberFormat().format(Number(value))
-      : value;
+  const axisTick = { fill: theme.palette.text.secondary, fontSize: 11 };
+  const hint = (props) =>
+    selection?.isSelectable(props.payload?.[0]?.payload) ? "Click to view tickets" : null;
 
   return (
     <Box
@@ -144,9 +68,7 @@ export default function BarChart({ metric }) {
         width: "100%",
         minWidth: 0,
         flex: "0 0 auto",
-        "& .recharts-wrapper:focus, & .recharts-surface:focus": {
-          outline: "none",
-        },
+        "& .recharts-wrapper:focus, & .recharts-surface:focus": { outline: "none" },
       }}
     >
       <Box sx={{ width: "100%", height: chartHeight }}>
@@ -154,40 +76,30 @@ export default function BarChart({ metric }) {
           <RechartsBarChart
             data={data}
             layout={horizontal ? "vertical" : "horizontal"}
-            margin={{
-              top: 8,
-              right: 20,
-              bottom: series.length > 1 ? 8 : 4,
-              left: horizontal ? 8 : 0,
-            }}
-            barCategoryGap={horizontal ? "24%" : "22%"}
-            barGap={5}
+            margin={{ top: 8, right: 16, bottom: 0, left: horizontal ? 4 : 0 }}
+            barCategoryGap={horizontal ? "28%" : "26%"}
+            barGap={2}
           >
-            <CartesianGrid
-              stroke={alpha(theme.palette.text.primary, 0.09)}
-              strokeDasharray="3 5"
-              vertical={horizontal}
-              horizontal={!horizontal}
-            />
+            <CartesianGrid stroke={CHROME.grid} vertical={horizontal} horizontal={!horizontal} />
 
             {horizontal ? (
               <>
                 <XAxis
                   type="number"
                   allowDecimals={false}
-                  tickFormatter={formatValue}
-                  tick={{ fill: theme.palette.text.secondary, fontSize: 11 }}
+                  tickFormatter={formatCount}
+                  tick={axisTick}
                   axisLine={false}
                   tickLine={false}
-                  tickMargin={8}
+                  tickMargin={6}
                 />
                 <YAxis
                   type="category"
                   dataKey={xAxisKey}
-                  width={125}
-                  tickFormatter={(value) => formatLabel(value, 20)}
-                  tick={{ fill: theme.palette.text.secondary, fontSize: 11 }}
-                  axisLine={false}
+                  width={130}
+                  tickFormatter={(value) => truncateLabel(value, 20)}
+                  tick={axisTick}
+                  axisLine={{ stroke: CHROME.axis }}
                   tickLine={false}
                   tickMargin={8}
                 />
@@ -197,74 +109,54 @@ export default function BarChart({ metric }) {
                 <XAxis
                   dataKey={xAxisKey}
                   interval={0}
-                  tickFormatter={(value) => formatLabel(value, 18)}
-                  tick={{
-                    fill: theme.palette.text.secondary,
-                    fontSize: 11,
-                  }}
-                  axisLine={{ stroke: theme.palette.divider }}
+                  tickFormatter={(value) => truncateLabel(value, 16)}
+                  tick={axisTick}
+                  axisLine={{ stroke: CHROME.axis }}
                   tickLine={false}
-                  tickMargin={10}
+                  tickMargin={8}
                 />
                 <YAxis
                   allowDecimals={false}
-                  tickFormatter={formatValue}
+                  tickFormatter={formatCount}
                   width={42}
-                  tick={{
-                    fill: theme.palette.text.secondary,
-                    fontSize: 11,
-                  }}
+                  tick={axisTick}
                   axisLine={false}
                   tickLine={false}
-                  tickMargin={8}
+                  tickMargin={6}
                 />
               </>
             )}
 
             <Tooltip
-              cursor={{
-                fill: alpha(theme.palette.primary.main, 0.055),
-              }}
-              content={(props) => <ChartTooltip {...props} theme={theme} />}
+              cursor={{ fill: CHROME.cursor }}
+              content={(props) => <ChartTooltip {...props} seriesByKey={seriesByKey} hint={hint(props)} />}
             />
 
-            {series.length > 1 && (
-              <Legend
-                verticalAlign="bottom"
-                align="center"
-                height={32}
-                iconType="circle"
-                iconSize={8}
-                wrapperStyle={{
-                  fontSize: 12,
-                  paddingTop: 8,
-                }}
-              />
-            )}
-
-            {series.map((item, index) => (
+            {series.map((item) => (
               <Bar
                 key={item.dataKey}
                 dataKey={item.dataKey}
                 name={item.name || item.dataKey}
-                fill={palette[index % palette.length]}
-                radius={horizontal ? [0, 5, 5, 0] : [5, 5, 0, 0]}
-                maxBarSize={horizontal ? 20 : 38}
+                hide={hidden.has(item.dataKey)}
+                fill={item.color}
+                radius={horizontal ? [0, RADIUS, RADIUS, 0] : [RADIUS, RADIUS, 0, 0]}
+                maxBarSize={MAX_BAR}
+                activeBar={{ fillOpacity: 0.82 }}
+                cursor={selection ? "pointer" : "default"}
                 isAnimationActive={data.length < 30}
                 animationDuration={450}
-              >
-                {series.length === 1 &&
-                  data.map((entry, dataIndex) => (
-                    <Cell
-                      key={`cell-${entry[xAxisKey] ?? dataIndex}`}
-                      fill={palette[dataIndex % palette.length]}
-                    />
-                  ))}
-              </Bar>
+                onClick={selection ? (entry) => selection.select(entry?.payload) : undefined}
+              />
             ))}
           </RechartsBarChart>
         </ResponsiveContainer>
       </Box>
+
+      <ChartLegend
+        hidden={hidden}
+        onToggle={toggle}
+        items={series.map((item) => ({ key: item.dataKey, label: item.name || item.dataKey, color: item.color }))}
+      />
     </Box>
   );
 }

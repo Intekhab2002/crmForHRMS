@@ -7,10 +7,6 @@ export const AboutPage = lazy(() => import("../pages/public/AboutPage"));
 export const ContactPage = lazy(() => import("../pages/public/ContactPage"));
 
 export const LoginPage = lazy(() => import("../modules/auth/pages/LoginPage"));
-export const DashboardPage = lazy(
-  () => import("../pages/dashboard/DashboardPage"),
-);
-
 export const UserManagementPage = lazy(
   () => import("../modules/users/pages/UserManagementPage"),
 );

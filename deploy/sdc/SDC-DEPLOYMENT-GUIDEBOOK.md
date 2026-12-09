@@ -7,15 +7,28 @@
 | Public URL used by users | `http://hrms-grievance.bihar.gov.in` |
 | Baseline captured | 2026-12-07 15:18 IST (`crm-hrms-discovery-20261207-151809.txt`) |
 | Deployment kit | `deploy/sdc/` in this repository |
+| Layout | Versioned releases since 2026-12-07 (Part B done). Live release: `readlink -f /opt/crm-hrms/current` |
 
 How to use this book:
 
 - **Part A**: facts about the server. Read it before any change.
-- **Part B**: the one-time move to versioned releases. Done once, on 2026-12-07.
+- **Part B**: the one-time move to versioned releases. Done once, on 2026-12-07. Kept for reference.
 - **Part C**: every release after that.
-- **Part D**: rollback, operations and troubleshooting.
+- **Part D**: rollback, SLA, day-to-day commands and troubleshooting.
+- **Part E**: copy-paste commands for operations: reading and editing the env file, logs, attachments, reports and database checks.
+- **Part F**: release history and lessons learned.
 
-Never paste `.env` contents, passwords or secrets into tickets, chat or this document.
+Never paste `.env` contents, passwords or secrets into tickets, chat or this document. Every command in Part E that reads the env file masks secret values.
+
+### Two different servers
+
+| | WSL (laptop) | SDC (production) |
+|---|---|---|
+| Purpose | Testing and rehearsal | State government production |
+| Env file | `/etc/crm-for-hrms/crm-for-hrms.env` | `/etc/crm-hrms/crm-for-hrms.env` (note the different folder name) |
+| Scripts | The WSL runbook | `deploy/sdc/*.sh` only. Never run the SDC scripts on WSL or the reverse. |
+
+A command in this book is for SDC unless its block says "WSL" or "Windows".
 
 ---
 
@@ -180,12 +193,21 @@ The build stops, and produces no package, if any of these fail:
   (migrations are `-text` in `.gitattributes`: 016–018 were applied on SDC with CRLF bytes and must stay that way)
 - the package contains no `.env`, `node_modules` or `src`
 
-**2. Upload with WinSCP.** Use binary mode. Copy *every* file in the output folder to `/tmp/crm-hrms/` on 192.168.82.54 as `hrmsweb`.
+**2. Upload with WinSCP.** Use binary transfer mode. Upload the **files inside** `D:\Projects\crm-for-hrms-releases\<releaseId>\`, not the folder itself, straight into `/tmp/crm-hrms/` on 192.168.82.54 as `hrmsweb`.
+
+```
+Correct:  /tmp/crm-hrms/crm-for-hrms-<rid>.tar.gz
+          /tmp/crm-hrms/sdc-deploy.sh   sdc-rollback.sh   sdc-setup-once.sh   SHA256SUMS ...
+Wrong:    /tmp/crm-hrms/<rid>/crm-for-hrms-<rid>.tar.gz
+```
 
 ```bash
 mkdir -p /tmp/crm-hrms && chmod 750 /tmp/crm-hrms     # before uploading
-cd /tmp/crm-hrms && sha256sum -c SHA256SUMS           # all lines must say OK
+cd /tmp/crm-hrms && ls -l                             # the .tar.gz and the .sh files are directly here
+sha256sum -c SHA256SUMS                               # all lines must say OK
 ```
+
+If an old release's files are still in `/tmp/crm-hrms`, remove them first (`rm -f /tmp/crm-hrms/*`) so you don't run an older script. A "FAILED" line from `sha256sum` usually means WinSCP transferred in text mode: re-upload in binary mode.
 
 **3. One-time preparation (no downtime, safe to re-run).**
 
@@ -371,7 +393,23 @@ Downtime for a code-only release is about 10–30 seconds: stop, switch the syml
 
 ### C3. When SDC has no internet (offline dependencies)
 
-You might add a new npm package while SDC is offline. Ship the packages along with the release:
+**What needs internet on SDC.** Only one step does: installing npm packages into the new release folder. Each release gets a fresh folder, so the deploy runs `npm ci` every time.
+
+| Step | Internet on SDC? |
+|---|---|
+| `npm ci` with `--deps online` (the default) | **Yes**, it downloads from `registry.npmjs.org` |
+| `npm ci` with `--deps offline --npm-cache …` | No, it installs from the uploaded cache file |
+| Checksums, staging, health checks, Nginx, services, rollback | No |
+| DB backup, migrations, seeder | No. They use the DB server 192.168.60.146 on the SDC internal network. |
+| Build on Windows | Not on SDC; the laptop needs internet to build |
+
+Without internet, an online-mode deploy fails while the release is being prepared (step 4), before anything is stopped. Users aren't affected, but the deploy can't continue until you re-run it in offline mode.
+
+**Recommended:** always build with `-OfflineDeps` and keep the cache file with the release files, even while SDC has internet. Then losing internet never blocks a deployment; you only add `--deps offline --npm-cache …` to the command.
+
+**Reusing a cache.** A cache works for any release built from the same `package-lock.json`. Its file name carries the first 12 characters of the lock file's hash (`<lock12>`), and the deploy refuses a cache that doesn't match. If no package was added or updated, the cache from the last release still works. If one was, build a new cache with `-OfflineDeps`.
+
+Ship the packages along with the release:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\sdc\build-crm-for-hrms-sdc.ps1 -OfflineDeps
@@ -504,8 +542,14 @@ sudo rm -rf /opt/crm-hrms/releases/<old-releaseId>    # check the exact path bef
 | 403 / 404 on the frontend | `ls -l /opt/crm-hrms/current/client/index.html`; release folders must be 755. Check `nginx -T | grep root`. |
 | CORS error in the browser | The origin the browser shows (scheme + host) must be listed exactly in `CORS_ALLOWED_ORIGINS` |
 | `ENOENT ... Helvetica.afm` | `dist/data` missing. Rebuild; the build script checks for it. |
-| Reports fail to write | `REPORT_STORAGE_PATH` and its permissions; `sudo -u hrmsweb test -w /var/lib/crm-hrms/reports` |
-| SLA not moving | Worker active? Policies configured? `journalctl -u crm-for-hrms-sla-worker`; check `SELECT status,count(*) FROM sla_work_items GROUP BY 1;` |
+| Reports fail to write | `REPORT_STORAGE_PATH` and its permissions; `sudo -u hrmsweb test -w /var/lib/crm-hrms/reports`. See E6. |
+| Deploy stops: "REPORT_STORAGE_PATH directory not writable by hrmsweb: …" (or the same for attachments/logs) | The path in the env file is wrong or doesn't exist. Compare it with A5; on 2026-12-08 it was `/report` instead of `/reports`. Fix the value (E3) and re-run the same deploy command: nothing was stopped. |
+| Attachments can't be opened or downloaded | See E5. Releases before `d5c5aea` resolved the stored path against the working directory, which broke after the cutover. |
+| Deploy stops: "Run as hrmsweb." | Log in as `hrmsweb`. Don't prefix the script with `sudo`; it asks for sudo itself. |
+| Deploy stops: "pipefail"/exit 141 at a `head` line, or `chmod: cannot access …legacy-*/*` | Old copies of the scripts (before `ba09adf`). Delete `/tmp/crm-hrms/*` and upload the scripts from the current release folder. |
+| `sha256sum -c` reports FAILED | Upload in WinSCP binary mode, or the file was uploaded from a different release folder |
+| SLA not moving | Worker active? Policies configured? `journalctl -u crm-for-hrms-sla-worker`; E7 query on `sla_work_items` |
+| Change in the env file has no effect | The app reads the file only at start. Restart (E3, step 5). |
 
 ### D7. Rules
 
@@ -515,6 +559,298 @@ sudo rm -rf /opt/crm-hrms/releases/<old-releaseId>    # check the exact path bef
 - Never run `npm audit fix` on the server. Never run `pm2 kill`, `pm2 delete` or `pm2 start` (they belong to another application).
 - Never edit an applied migration. Add a new one.
 - Node stays on 127.0.0.1:5000.
+
+---
+
+## Part E — Operations command reference
+
+All commands run on SDC as `hrmsweb`. `sudo` asks for the hrmsweb password. Nothing in this part stops the application unless the step says "restart".
+
+### E1. Where everything lives
+
+| What | Path |
+|---|---|
+| Live release | `/opt/crm-hrms/current` → `/opt/crm-hrms/releases/<releaseId>` |
+| Env file (the only one in use) | `/etc/crm-hrms/crm-for-hrms.env`, `root:hrmsweb 640`. Each release's `server/.env` is a symlink to it. |
+| Env file backups | `/etc/crm-hrms/crm-for-hrms.env.bak-<timestamp>` |
+| Not in use | `/opt/crm-hrms/server/.env` (legacy app only), `/etc/crm-hrms/production.env` (stale) |
+| Attachments | `/var/lib/crm-hrms/ticket-attachments/<uuid>.<ext>`: one flat folder |
+| Reports | `/var/lib/crm-hrms/reports/<reportId>/<fileName>` |
+| API logs (files) | `/var/log/crm-hrms/{combined,error,exceptions,rejections,http}/YYYY-MM-DD.log` |
+| SLA worker logs | `/var/log/crm-hrms/sla-worker/…` (same sub-folders) |
+| One-off job logs | `/var/log/crm-hrms/jobs/…` |
+| Service output | `journalctl -u crm-for-hrms`, `journalctl -u crm-for-hrms-sla-worker` |
+| Nginx logs | `/var/log/nginx/grievance_access.log`, `/var/log/nginx/grievance_error.log` |
+| Deploy run logs | `/var/backups/crm-hrms/logs/deploy-<ts>.log` (rollbacks are recorded only in `deployments.log`) |
+| Deploy history | `/opt/crm-hrms/deployments.log`, `/opt/crm-hrms/.deploy-state` |
+| DB backups | `/var/backups/crm-hrms/db/` |
+| Config backups | `/var/backups/crm-hrms/config/` |
+
+### E2. Read the env file (secrets masked)
+
+```bash
+ENVF=/etc/crm-hrms/crm-for-hrms.env
+
+# All keys with line numbers; values of secret keys are hidden
+sudo awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/{k=$1; v=substr($0,length(k)+2);
+  if (k ~ /SECRET|PASSWORD|PASS|TOKEN|KEY/) v="********"; printf "%3d  %s=%s\n", NR, k, v}' "$ENVF"
+
+# One key (non-secret only)
+sudo grep -n '^REPORT_STORAGE_PATH=' "$ENVF"
+
+# Several path and runtime keys at once
+sudo grep -nE '^(NODE_ENV|HOST|PORT|LOG_LEVEL|LOG_DIRECTORY|REPORT_STORAGE_PATH|TICKET_ATTACHMENT_STORAGE_PATH|MIGRATION_DIRECTORY|CORS_ALLOWED_ORIGINS|DB_HOST|DB_NAME|DB_USER)=' "$ENVF"
+
+# Health checks of the file itself
+sudo stat -c '%a %U:%G %y' "$ENVF"                         # expect 640 root:hrmsweb
+sudo awk -F= '/^[A-Za-z_]/{c[$1]++} END{for(k in c) if(c[k]>1) print "DUPLICATE KEY: " k}' "$ENVF"
+sudo grep -c $'\r' "$ENVF"                                  # expect 0 (no Windows line endings)
+readlink -f /opt/crm-hrms/current/server/.env               # expect /etc/crm-hrms/crm-for-hrms.env
+
+# Every path key must point to a folder hrmsweb can write
+for k in LOG_DIRECTORY REPORT_STORAGE_PATH TICKET_ATTACHMENT_STORAGE_PATH; do
+  d="$(sudo sed -n "s/^$k=//p" "$ENVF" | tail -1)"
+  if sudo -u hrmsweb test -d "$d" -a -w "$d"; then echo "OK    $k=$d"; else echo "FAIL  $k=$d"; fi
+done
+
+# Was the file changed after the API started? (then a restart is still pending)
+sudo stat -c 'env file changed: %y' "$ENVF"
+systemctl show crm-for-hrms -p ActiveEnterTimestamp
+```
+
+To compare with an older copy without showing values, compare key names only:
+
+```bash
+diff <(sudo sed -n 's/=.*//p' /etc/crm-hrms/crm-for-hrms.env.bak-<timestamp> | sort) \
+     <(sudo sed -n 's/=.*//p' /etc/crm-hrms/crm-for-hrms.env | sort)
+```
+
+Never use `cat`, `less` or `sudo cat /proc/<pid>/environ` on the env file in a shared screen or ticket: they print secrets.
+
+### E3. Edit the env file
+
+**Option A: change one key with a single command** (the safest; nothing else in the file is touched):
+
+```bash
+ENVF=/etc/crm-hrms/crm-for-hrms.env
+# 1. Backup
+sudo cp -a "$ENVF" "$ENVF.bak-$(date +%Y%m%d-%H%M%S)"
+# 2. Change the key (replace KEY and VALUE; the key must already exist)
+sudo sed -i 's#^LOG_LEVEL=.*#LOG_LEVEL=info#' "$ENVF"
+#    To add a key that doesn't exist yet:
+#    echo 'NEW_KEY=value' | sudo tee -a "$ENVF" >/dev/null
+# 3. Verify the line and the permissions
+sudo grep -n '^LOG_LEVEL=' "$ENVF"
+sudo stat -c '%a %U:%G' "$ENVF"                 # must still be 640 root:hrmsweb
+```
+
+`sed -i` keeps the owner and mode. If the value contains `#`, use another separator such as `|`.
+
+**Option B: open, edit and save in an editor:**
+
+```bash
+sudo cp -a /etc/crm-hrms/crm-for-hrms.env /etc/crm-hrms/crm-for-hrms.env.bak-$(date +%Y%m%d-%H%M%S)
+sudo EDITOR=nano sudoedit /etc/crm-hrms/crm-for-hrms.env
+```
+
+- In nano: edit, then **Ctrl+O**, **Enter** to save, **Ctrl+X** to exit. **Ctrl+W** searches.
+- `sudoedit` edits a temporary copy and writes it back only when you save, with owner and mode preserved.
+- Format: `KEY=value`, one per line, no spaces around `=`, no quotes needed, no trailing spaces.
+
+**Step 4: check** with the E2 commands (duplicates, `\r`, path keys).
+
+**Step 5: restart** so the change takes effect (10–20 seconds of downtime; the SLA worker restarts with it):
+
+```bash
+sudo systemctl restart crm-for-hrms
+systemctl is-active crm-for-hrms crm-for-hrms-sla-worker      # both "active"
+curl -fsS http://127.0.0.1:5000/api/v1/health/ready && echo " READY"
+sudo journalctl -u crm-for-hrms --since "2 min ago" --no-pager | tail -30
+```
+
+If the API doesn't come back, put the backup back and restart:
+
+```bash
+sudo cp -a /etc/crm-hrms/crm-for-hrms.env.bak-<timestamp> /etc/crm-hrms/crm-for-hrms.env
+sudo systemctl restart crm-for-hrms
+```
+
+A deploy that stopped at the env checks (step 3) hasn't stopped anything. After fixing the file, run the same deploy command again; no restart is needed first.
+
+### E4. Logs
+
+**Services (systemd journal):**
+
+```bash
+sudo journalctl -u crm-for-hrms -n 100 --no-pager                   # last 100 lines
+sudo journalctl -u crm-for-hrms -f -o cat                           # follow live (Ctrl+C to stop)
+sudo journalctl -u crm-for-hrms -p err --since "1 hour ago" --no-pager
+sudo journalctl -u crm-for-hrms --since "2026-12-08 10:00" --until "2026-12-08 11:00" --no-pager
+sudo journalctl -u crm-for-hrms-sla-worker -n 50 --no-pager
+sudo journalctl -u crm-for-hrms -b --no-pager | grep -iE 'error|fail|ENOENT|EACCES' | tail -50
+```
+
+**Application log files** (one file per day):
+
+```bash
+L=/var/log/crm-hrms; D=$(date +%F)
+sudo ls -lt $L/error | head                                         # newest error files
+sudo tail -n 50 $L/error/$D.log
+sudo tail -f $L/combined/$D.log                                     # follow live
+sudo grep -i 'attachment' $L/error/$D.log | tail -20                # errors about one feature
+sudo grep -iE 'report' $L/combined/$D.log | tail -20
+sudo tail -n 50 $L/exceptions/$D.log $L/rejections/$D.log 2>/dev/null   # crashes
+sudo tail -n 50 $L/sla-worker/error/$D.log 2>/dev/null
+# older days are .gz files when LOG_ZIPPED_ARCHIVE=true:
+sudo zgrep -i 'error' $L/error/2026-12-07.log.gz | tail
+```
+
+**Nginx:**
+
+```bash
+sudo tail -n 50 /var/log/nginx/grievance_error.log
+sudo tail -f /var/log/nginx/grievance_access.log
+sudo grep -E '" (4|5)[0-9]{2} ' /var/log/nginx/grievance_access.log | tail -30      # failed requests
+sudo grep '/attachments' /var/log/nginx/grievance_access.log | tail -20
+```
+
+**Deployments:**
+
+```bash
+tail -5 /opt/crm-hrms/deployments.log
+sudo cat /opt/crm-hrms/.deploy-state
+ls -lt /var/backups/crm-hrms/logs | head
+sudo less /var/backups/crm-hrms/logs/$(ls -t /var/backups/crm-hrms/logs | awk 'NR==1')    # latest run
+```
+
+**Reproduce one request while watching the logs:** run `sudo journalctl -u crm-for-hrms -f -o cat` in one terminal, repeat the action in the browser, and copy only the error lines (check they contain no personal data before sharing).
+
+### E5. Attachments
+
+```bash
+A=/var/lib/crm-hrms/ticket-attachments
+sudo -u hrmsweb test -r $A -a -w $A && echo "attachments folder OK"
+ls -ld $A; ls -lt $A | head
+find $A -type f | wc -l; du -sh $A
+```
+
+Connect to the database (asks for the DB password; doesn't print it):
+
+```bash
+psql -h 192.168.60.146 -U crmuser -d crm_hrms
+```
+
+```sql
+-- Latest attachments and how their path is stored
+SELECT id, original_name, stored_name, storage_path, file_size, created_at
+FROM ticket_attachments ORDER BY created_at DESC LIMIT 10;
+
+-- How many paths use each format
+SELECT CASE WHEN storage_path LIKE '/%' THEN 'absolute' ELSE 'relative' END AS kind, count(*)
+FROM ticket_attachments GROUP BY 1;
+```
+
+Since release `d5c5aea` the app uses only the file name at the end of `storage_path` and always reads it from `TICKET_ATTACHMENT_STORAGE_PATH`, so the stored format no longer matters. List rows whose file is missing on disk:
+
+```bash
+psql -h 192.168.60.146 -U crmuser -d crm_hrms -W -Atc "SELECT stored_name FROM ticket_attachments" \
+| while read -r f; do [ -f "/var/lib/crm-hrms/ticket-attachments/$f" ] || echo "MISSING $f"; done
+```
+
+No output means every attachment has its file. If files are missing, look for them in old locations before anything else: `sudo find / -xdev -name '<stored_name>' 2>/dev/null`.
+
+### E6. Reports
+
+```bash
+R=/var/lib/crm-hrms/reports
+sudo grep -n '^REPORT_STORAGE_PATH=' /etc/crm-hrms/crm-for-hrms.env      # must be /var/lib/crm-hrms/reports
+sudo -u hrmsweb test -w $R && echo "reports folder writable"
+ls -lt $R | head                     # one folder per report
+du -sh $R
+```
+
+```sql
+SELECT report_id, report_code, status, record_count, created_at, completed_at, error_code, error_message
+FROM report_runs ORDER BY created_at DESC LIMIT 10;
+
+SELECT r.report_id, a.artifact_type, a.storage_key, a.file_size_bytes
+FROM report_artifacts a JOIN report_runs r ON r.id = a.report_run_id
+ORDER BY a.created_at DESC LIMIT 10;
+```
+
+A run in `FAILED` shows its reason in `error_message`. `ENOENT ... .afm` means the PDF fonts are missing from the release (D6).
+
+### E7. Database checks (read-only)
+
+```sql
+-- Migrations: expect the newest version and a count matching the release
+SELECT count(*), max(version) FROM schema_migrations;
+
+-- SLA worker queue
+SELECT status, count(*) FROM sla_work_items GROUP BY 1 ORDER BY 1;
+
+-- SLA set-up
+SELECT count(*) AS calendars FROM sla_calendars;
+SELECT count(*) AS policies  FROM sla_policies;
+SELECT count(*) AS tracked_tickets FROM ticket_sla;
+
+-- Users per role
+SELECT r.code, count(ur.*) FROM roles r LEFT JOIN user_roles ur ON ur.role_id = r.id GROUP BY 1 ORDER BY 1;
+```
+
+In psql: `\dt` lists tables, `\d ticket_attachments` shows one table, `\x` toggles wide rows, `\q` quits. Use only `SELECT` here; any change to data goes through a migration or the application.
+
+### E8. Services
+
+```bash
+systemctl status crm-for-hrms crm-for-hrms-sla-worker --no-pager
+sudo systemctl restart crm-for-hrms                  # API + SLA worker (PartOf=)
+sudo systemctl restart crm-for-hrms-sla-worker       # SLA worker only
+sudo systemctl stop crm-for-hrms                     # stops both: users get 502
+sudo systemctl start crm-for-hrms crm-for-hrms-sla-worker
+systemctl cat crm-for-hrms                           # unit file actually in use
+sudo ss -ltnp | grep ':5000'                         # must show 127.0.0.1:5000 only
+sudo nginx -t && sudo systemctl reload nginx         # only after an Nginx change
+```
+
+Never use `pm2` commands: PM2 runs a different application.
+
+### E9. Disk, backups and housekeeping
+
+```bash
+df -h /
+sudo du -sh /var/lib/crm-hrms/* /var/log/crm-hrms /var/backups/crm-hrms/* /opt/crm-hrms/releases
+ls -lt /var/backups/crm-hrms/db | head
+ls -1 /opt/crm-hrms/releases
+```
+
+Ad-hoc DB backup (no downtime, before a risky manual action):
+
+```bash
+pg_dump -h 192.168.60.146 -U crmuser -d crm_hrms -W -Fc \
+  -f /var/backups/crm-hrms/db/crm_hrms-manual-$(date +%Y%m%d-%H%M%S).dump
+pg_restore --list /var/backups/crm-hrms/db/<file>.dump | head      # proves the file is readable
+```
+
+---
+
+## Part F — Release history and lessons learned
+
+| Date | Release | Type | Notes |
+|---|---|---|---|
+| 2026-12-07 | `20261207-155557-ba09adf` | Cutover + migrations 019–046 + RBAC seed | First versioned release: reports, SLA, dashboards, SLA worker |
+| 2026-12-08 | `20261208-074203-d5c5aea` | Code only | Attachment path fix. First attempt stopped at the env checks (REPORT_STORAGE_PATH typo); re-run after the fix |
+
+Check `/opt/crm-hrms/deployments.log` for the authoritative record and add each new release here.
+
+**Lessons from this deployment:**
+
+1. **Never store paths relative to the working directory.** Attachments saved by the legacy app recorded `storage_path` relative to `/opt/crm-hrms/server`. After the cutover the working directory became the release folder, and old attachments couldn't be opened. Fixed in `d5c5aea` by resolving every attachment from its file name inside `TICKET_ATTACHMENT_STORAGE_PATH`. New code that stores files must do the same.
+2. **Check env values against A5 before deploying.** A single-letter typo (`/report`) stopped the deploy. The deploy's env checks caught it before any downtime, which is what they're for. Use E2's path loop after every env edit.
+3. **Migration files are byte-frozen.** 016–018 were applied with Windows (CRLF) line endings. `.gitattributes` keeps migration bytes exactly as committed; never normalise them.
+4. **Strict shell mode has traps.** `cmd | head` can fail under `pipefail`, and a glob in a root-only folder is expanded before `sudo` runs. The scripts use `awk 'NR==1'`, `grep -m1` and `sudo find` instead. Keep that style when editing them.
+5. **Upload the files, not the folder**, in binary mode, and clear `/tmp/crm-hrms` first so an old script is never run.
+6. **After a release that adds permissions**, assign them to non-system roles in the Roles Permission Matrix. The seeder grants only the system roles.
 
 ---
 

@@ -2,7 +2,6 @@ import { useMemo } from "react";
 
 import { APP_MODULE_CONFIG } from "../config/module.config";
 import { APP_CONFIG } from "../config/app.config";
-import { DASHBOARD_CONFIG } from "../config/dashboard.config";
 import {
   TICKET_FIELD_CONFIG,
   TICKET_MODULE_CONFIG,
@@ -70,7 +69,6 @@ export function AppConfigProvider({ children }) {
       app: APP_CONFIG,
       modules: APP_MODULE_CONFIG,
       routes: APP_MODULE_CONFIG,
-      dashboard: DASHBOARD_CONFIG,
       ticket: TICKET_MODULE_CONFIG,
       ticketFields: TICKET_FIELD_CONFIG,
 

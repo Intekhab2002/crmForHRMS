@@ -1,47 +1,28 @@
-import {
-  Checkbox,
-  FormControlLabel,
-  Menu,
-  MenuItem,
-  Typography,
-} from "@mui/material";
+import { Checkbox, ListItemText, ListSubheader, Menu, MenuItem } from "@mui/material";
 
-export default function DashboardCustomizeMenu({
-  anchorEl,
-  open,
-  onClose,
-  widgets = [],
-  onToggle,
-}) {
+/** Show/hide widgets. Labels come from the server with the layout. */
+export default function DashboardCustomizeMenu({ anchorEl, onClose, widgets = [], onToggle }) {
+  const shown = widgets.filter((widget) => widget.visible !== false);
+  const hidden = widgets.filter((widget) => widget.visible === false);
+
+  const item = (widget) => (
+    <MenuItem key={widget.id} dense onClick={() => onToggle?.(widget.id)}>
+      <Checkbox edge="start" size="small" checked={widget.visible !== false} tabIndex={-1} disableRipple />
+      <ListItemText primary={widget.label ?? widget.id} />
+    </MenuItem>
+  );
+
   return (
     <Menu
       anchorEl={anchorEl}
-      open={open}
+      open={Boolean(anchorEl)}
       onClose={onClose}
-      slotProps={{
-        paper: {
-          sx: { minWidth: 260, maxHeight: 420 },
-        },
-      }}
+      slotProps={{ paper: { sx: { minWidth: 280, maxHeight: 480 } } }}
     >
-      <MenuItem disabled>
-        <Typography variant="subtitle2">Visible widgets</Typography>
-      </MenuItem>
-      {widgets.map((widget) => (
-        <MenuItem key={widget.id} disableRipple>
-          <FormControlLabel
-            sx={{ width: "100%", m: 0 }}
-            control={
-              <Checkbox
-                checked={widget.visible !== false}
-                onChange={() => onToggle?.(widget.id)}
-                size="small"
-              />
-            }
-            label={widget.label ?? widget.name ?? widget.id}
-          />
-        </MenuItem>
-      ))}
+      <ListSubheader>On this dashboard ({shown.length})</ListSubheader>
+      {shown.map(item)}
+      {hidden.length > 0 && <ListSubheader>Available ({hidden.length})</ListSubheader>}
+      {hidden.map(item)}
     </Menu>
   );
 }

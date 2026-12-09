@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
-import { Link, useNavigate, useLocation } from "react-router";
+import { Link, useNavigate } from "react-router";
 
 import CanAccess from "../../../components/rbac/CanAccess";
 import PageHeader from "../../../components/page/PageHeader";
@@ -13,63 +13,16 @@ import {
 } from "../../../config/ticket.config";
 import { ticketService } from "../services/ticket.service";
 import TicketListFilters from "../components/TicketListFilters";
+import TicketDeepLinkFilters from "../components/TicketDeepLinkFilters";
+import { useTicketListFilters } from "../hooks/useTicketListFilters";
+import { countTicketListFilters } from "../utils/ticketListQuery";
 import {
-  getTicketListFilterCount,
-  TICKET_LIST_FILTER_CONFIG,
-} from "../../../config/ticketListFilter.config";
-import {
-  loadTicketListFilters,
-  saveTicketListFilters,
-  clearTicketListFilters,
   loadTicketColumnFilterModel,
   saveTicketColumnFilterModel,
   clearTicketColumnFilterModel,
 } from "../utils/ticketListViewState";
 import BulkEditTicketDrawer from "../components/BulkEditTicketDrawer";
 
-
-const TICKET_FILTER_QUERY_KEYS = new Set([
-  ...TICKET_LIST_FILTER_CONFIG.flatMap((filter) => {
-    if (filter.type === "dateRange") {
-      return [filter.fromQueryKey, filter.toQueryKey];
-    }
-
-    if (filter.type === "numericRange") {
-      return [filter.minQueryKey, filter.maxQueryKey];
-    }
-
-    return [filter.queryKey];
-  }),
-
-]);
-
-
-function parseTicketFilters(search) {
-  const params = new URLSearchParams(search);
-  const parsedFilters = {};
-
-  for (const [rawKey, value] of params.entries()) {
-    const isArrayParam = rawKey.endsWith("[]");
-    const key = isArrayParam ? rawKey.slice(0, -2) : rawKey;
-
-    // Ignore parameters that are not ticket filters.
-    if (!TICKET_FILTER_QUERY_KEYS.has(key) || value === "") {
-      continue;
-    }
-
-    if (isArrayParam || params.getAll(rawKey).length > 1) {
-      const existingValues = Array.isArray(parsedFilters[key])
-        ? parsedFilters[key]
-        : [];
-
-      parsedFilters[key] = [...existingValues, value];
-    } else {
-      parsedFilters[key] = value;
-    }
-  }
-
-  return parsedFilters;
-}
 
 function isActiveColumnFilter(item) {
   if (!item || typeof item.field !== "string") {
@@ -89,7 +42,8 @@ function isActiveColumnFilter(item) {
 
 export default function TicketsListPage() {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { filters, filtersKey, context, setFilters, removeFilters } =
+    useTicketListFilters();
 
   const [rows, setRows] = useState([]);
   const [rowCount, setRowCount] = useState(0);
@@ -102,51 +56,32 @@ export default function TicketsListPage() {
   const [bulkResult, setBulkResult] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedTicketVersions, setSelectedTicketVersions] = useState({});
-  const [filters, setFilters] = useState(() => {
-    const urlFilters = parseTicketFilters(location.search);
-
-    return Object.keys(urlFilters).length > 0
-      ? urlFilters
-      : loadTicketListFilters();
-  });
   const [columnFilterModel, setColumnFilterModel] = useState(() =>
     loadTicketColumnFilterModel(),
   );
 
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const [paginationModel, setPaginationModel] = useState({
+  // Paging belongs to one filter set: a new set starts at the first page.
+  const [paging, setPaging] = useState({
+    filtersKey,
     page: 0,
     pageSize: TICKET_GRID_CONFIG.defaultPageSize,
   });
+  const paginationModel = useMemo(
+    () => ({
+      page: paging.filtersKey === filtersKey ? paging.page : 0,
+      pageSize: paging.pageSize,
+    }),
+    [filtersKey, paging],
+  );
   const [selectedTicketIds, setSelectedTicketIds] = useState([]);
-
-  useEffect(() => {
-    const urlFilters = parseTicketFilters(location.search);
-
-    // A URL without ticket filters should preserve saved filters.
-    if (Object.keys(urlFilters).length === 0) {
-      return;
-    }
-
-    // Explicit URL filters take precedence over stale saved filters.
-    setFilters(urlFilters);
-    saveTicketListFilters(urlFilters);
-
-    setPaginationModel((currentModel) => ({
-      ...currentModel,
-      page: 0,
-    }));
-  }, [location.search]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setSearch(searchInput.trim());
 
-      setPaginationModel((currentModel) => ({
-        ...currentModel,
-        page: 0,
-      }));
+      setPaging((current) => ({ ...current, page: 0 }));
     }, 350);
 
     return () => {
@@ -213,27 +148,16 @@ export default function TicketsListPage() {
   }, [paginationModel, search, filters, columnFilterModel, refreshKey]);
 
   const handlePaginationModelChange = (nextModel) => {
-    setPaginationModel((currentModel) => {
-      if (nextModel.pageSize !== currentModel.pageSize) {
-        return {
-          page: 0,
-          pageSize: nextModel.pageSize,
-        };
-      }
-
-      return nextModel;
-    });
+    setPaging((current) => ({
+      filtersKey,
+      // Changing the page size starts again from the first page.
+      page: nextModel.pageSize !== current.pageSize ? 0 : nextModel.page,
+      pageSize: nextModel.pageSize,
+    }));
   };
 
   const handleApplyFilters = (nextFilters) => {
     setFilters(nextFilters);
-    saveTicketListFilters(nextFilters);
-
-    setPaginationModel((currentModel) => ({
-      ...currentModel,
-      page: 0,
-    }));
-
     setFiltersOpen(false);
   };
 
@@ -246,15 +170,11 @@ export default function TicketsListPage() {
     setColumnFilterModel(normalizedModel);
     saveTicketColumnFilterModel(normalizedModel);
 
-    setPaginationModel((currentModel) => ({
-      ...currentModel,
-      page: 0,
-    }));
+    setPaging((current) => ({ ...current, page: 0 }));
   };
 
   const handleClearAllFilters = () => {
     setFilters({});
-    clearTicketListFilters();
 
     const emptyColumnFilterModel = {
       items: [],
@@ -267,10 +187,7 @@ export default function TicketsListPage() {
     setSearchInput("");
     setSearch("");
 
-    setPaginationModel((currentModel) => ({
-      ...currentModel,
-      page: 0,
-    }));
+    setPaging((current) => ({ ...current, page: 0 }));
   };
 
   const handleSelectedTicketIdsChange = (nextIds) => {
@@ -413,6 +330,12 @@ export default function TicketsListPage() {
         </Alert>
       ) : null}
 
+      <TicketDeepLinkFilters
+        filters={filters}
+        context={context}
+        onRemove={removeFilters}
+      />
+
       <TicketDataGrid
         rows={rows}
         rowCount={rowCount}
@@ -443,7 +366,7 @@ export default function TicketsListPage() {
         onSearchChange={setSearchInput}
         filters={filters}
         onOpenFilters={() => setFiltersOpen(true)}
-        activeFilterCount={getTicketListFilterCount(filters)}
+        activeFilterCount={countTicketListFilters(filters)}
       />
 
       <TicketListFilters
