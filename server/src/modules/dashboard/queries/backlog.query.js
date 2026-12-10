@@ -11,7 +11,6 @@ import {
 
 export const BACKLOG_AT_RISK_DAYS = 7;
 export const LONG_RUNNING_TICKET_DAYS = 14;
-const DEFAULT_TREND_MONTHS = 6;
 
 /** Open tickets matching the filters. */
 function openBacklogConditions(filters, params) {
@@ -74,69 +73,6 @@ export async function fetchBacklogRisk(filters, tx = null) {
   };
 }
 
-/**
- * Month-end backlog: tickets created before the month ended and not
- * resolved/closed by then (a later reopen puts them back in the backlog).
- *
- * The reporting period selects the months; it does NOT restrict ticket
- * creation, because tickets created earlier are still part of the backlog.
- */
-export async function fetchBacklogTrend(filters, tx = null) {
-  const now = new Date();
-  const defaultStart = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (DEFAULT_TREND_MONTHS - 1), 1),
-  );
-
-  const params = new SqlParams();
-  const start = params.add(filters.periodStart || defaultStart.toISOString());
-  const end = params.add(filters.periodEnd || now.toISOString());
-  const scope = ticketConditions(filters, params, { periodColumn: null });
-
-  const { rows } = await run(
-    tx,
-    `
-      WITH periods AS (
-        SELECT generate_series(
-          DATE_TRUNC('month', ${start}::timestamptz),
-          DATE_TRUNC('month', ${end}::timestamptz),
-          INTERVAL '1 month'
-        ) AS period
-      ),
-      population AS (
-        SELECT t.id, t.created_at FROM tickets t ${whereSql(scope)}
-      )
-      SELECT
-        TO_CHAR(p.period, 'YYYY-MM-DD') AS period,
-        COUNT(tp.id) FILTER (
-          WHERE tp.created_at < p.period + INTERVAL '1 month'
-            AND NOT EXISTS (
-              SELECT 1
-              FROM ticket_lifecycle_events done
-              WHERE done.ticket_id = tp.id
-                AND done.event_type = 'STATUS'
-                AND done.event_action IN ('RESOLVED', 'CLOSED')
-                AND done.created_at < p.period + INTERVAL '1 month'
-                AND NOT EXISTS (
-                  SELECT 1
-                  FROM ticket_lifecycle_events reopen
-                  WHERE reopen.ticket_id = tp.id
-                    AND reopen.event_type = 'STATUS'
-                    AND reopen.event_action IN ('REOPENED', 'OPENED', 'IN_PROGRESS', 'WAIT_FOR_RESPONSE')
-                    AND reopen.created_at > done.created_at
-                    AND reopen.created_at < p.period + INTERVAL '1 month'
-                )
-            )
-        )::int AS backlog
-      FROM periods p
-      CROSS JOIN population tp
-      GROUP BY p.period
-      ORDER BY p.period
-    `,
-    params.values,
-  );
-  return rows.map((row) => ({ period: row.period, backlog: Number(row.backlog) }));
-}
-
 /** Share of open assigned work held by agents at/above the 90th percentile. */
 export async function fetchWorkloadConcentration(filters, tx = null) {
   const params = new SqlParams();
@@ -194,7 +130,6 @@ export async function fetchSeverityExposure(filters, tx = null) {
 export default Object.freeze({
   fetchBacklogAging,
   fetchBacklogRisk,
-  fetchBacklogTrend,
   fetchWorkloadConcentration,
   fetchSeverityExposure,
 });

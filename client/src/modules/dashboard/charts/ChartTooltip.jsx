@@ -10,11 +10,13 @@ import { formatValue } from "../utils/metricFormat";
  * @param {(value) => string} [labelFormatter]
  * @param {Map<string, {unit?: string}>} [seriesByKey]
  * @param {string} [hint] Footer, e.g. "Click to view tickets".
+ * @param {boolean} [showTotal] Add a total row (stacked charts).
  */
-export default function ChartTooltip({ active, payload, label, labelFormatter, seriesByKey, hint }) {
+export default function ChartTooltip({ active, payload, label, labelFormatter, seriesByKey, hint, showTotal = false }) {
   if (!active || !payload?.length) return null;
 
   const title = labelFormatter ? labelFormatter(label, payload) : label ?? payload[0]?.name;
+  const total = showTotal ? payload.reduce((sum, item) => sum + (Number(item.value) || 0), 0) : null;
 
   return (
     <Box
@@ -61,6 +63,13 @@ export default function ChartTooltip({ active, payload, label, labelFormatter, s
           </Box>
         );
       })}
+
+      {total != null && (
+        <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, mt: 0.5, pt: 0.5, borderTop: 1, borderColor: "divider", fontSize: 12 }}>
+          <Box sx={{ color: "text.secondary", fontWeight: 600 }}>Total</Box>
+          <Box sx={{ fontWeight: 800, color: "text.primary", fontVariantNumeric: "tabular-nums" }}>{formatValue(total, "count")}</Box>
+        </Box>
+      )}
 
       {hint && <Box sx={{ mt: 0.75, pt: 0.75, borderTop: 1, borderColor: "divider", fontSize: 11, color: "text.secondary" }}>{hint}</Box>}
     </Box>

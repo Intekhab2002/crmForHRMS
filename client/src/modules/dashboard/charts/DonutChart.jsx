@@ -1,7 +1,8 @@
 import { useMemo } from "react";
-import { Box, Stack, Typography } from "@mui/material";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
+import { Stack, Typography } from "@mui/material";
+import { Cell, Pie, PieChart, Tooltip } from "recharts";
 
+import ChartFrame from "./ChartFrame";
 import ChartLegend from "./ChartLegend";
 import { useHiddenSeries } from "../hooks/useHiddenSeries";
 import ChartTooltip from "./ChartTooltip";
@@ -12,6 +13,7 @@ import { formatCount, getChartData, getRowSelection } from "./chart.utils";
  * Part-to-whole. Slices keep a stable order and color per category (ticket
  * and SLA states have fixed colors), are separated by a 2px surface gap, and
  * can be hidden from the legend; the centre total follows the visible slices.
+ * Empty categories stay in the legend (with 0) but draw no slice.
  */
 export default function DonutChart({ metric, onSelectRow }) {
   const selection = getRowSelection(metric, onSelectRow);
@@ -30,15 +32,42 @@ export default function DonutChart({ metric, onSelectRow }) {
   );
 
   const visible = slices.filter((slice) => !hidden.has(slice.id));
+  const drawn = visible.filter((slice) => slice.value > 0);
   const total = visible.reduce((sum, slice) => sum + slice.value, 0);
 
   return (
-    <Box sx={{ width: "100%", minWidth: 0 }}>
-      <Box sx={{ position: "relative", width: "100%", height: 230 }}>
-        <ResponsiveContainer width="100%" height="100%">
+    <ChartFrame
+      minHeight={170}
+      overlay={
+        <Stack
+          alignItems="center"
+          justifyContent="center"
+          sx={{ position: "absolute", inset: 0, pointerEvents: "none", textAlign: "center" }}
+        >
+          <Typography variant="h5" fontWeight={800} lineHeight={1.1} sx={{ fontVariantNumeric: "tabular-nums" }}>
+            {formatCount(total)}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" lineHeight={1.3}>
+            {hidden.size ? "Shown" : "Total"}
+          </Typography>
+        </Stack>
+      }
+      legend={
+        <ChartLegend
+          hidden={hidden}
+          onToggle={toggle}
+          items={slices.map((slice) => ({
+            key: slice.id,
+            label: slice.name,
+            color: slice.fill,
+            value: formatCount(slice.value),
+          }))}
+        />
+      }
+    >
           <PieChart>
             <Pie
-              data={visible}
+              data={drawn}
               dataKey="value"
               nameKey="name"
               innerRadius="62%"
@@ -53,7 +82,7 @@ export default function DonutChart({ metric, onSelectRow }) {
               animationDuration={450}
               onClick={selection ? (slice) => selection.select(slice?.payload) : undefined}
             >
-              {visible.map((slice) => (
+              {drawn.map((slice) => (
                 <Cell
                   key={slice.id}
                   fill={slice.fill}
@@ -72,37 +101,6 @@ export default function DonutChart({ metric, onSelectRow }) {
               )}
             />
           </PieChart>
-        </ResponsiveContainer>
-
-        <Stack
-          alignItems="center"
-          justifyContent="center"
-          sx={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            textAlign: "center",
-          }}
-        >
-          <Typography variant="h5" fontWeight={800} lineHeight={1.1} sx={{ fontVariantNumeric: "tabular-nums" }}>
-            {formatCount(total)}
-          </Typography>
-          <Typography variant="caption" color="text.secondary" lineHeight={1.3}>
-            {hidden.size ? "Shown" : "Total"}
-          </Typography>
-        </Stack>
-      </Box>
-
-      <ChartLegend
-        hidden={hidden}
-        onToggle={toggle}
-        items={slices.map((slice) => ({
-          key: slice.id,
-          label: slice.name,
-          color: slice.fill,
-          value: formatCount(slice.value),
-        }))}
-      />
-    </Box>
+    </ChartFrame>
   );
 }

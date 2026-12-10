@@ -7,15 +7,17 @@
  */
 import { VISUALIZATION } from "../dashboard.constants.js";
 import { resolveDrillDown } from "./drillDown.js";
-import ticketMetrics from "./catalog/ticket.metrics.js";
-import slaMetrics from "./catalog/sla.metrics.js";
+import ticketVolumeMetrics from "./catalog/ticketVolume.metrics.js";
+import ticketBreakdownMetrics from "./catalog/ticketBreakdown.metrics.js";
+import ticketFlowMetrics from "./catalog/ticketFlow.metrics.js";
 import slaPerformanceMetrics from "./catalog/slaPerformance.metrics.js";
 import serviceOperationsMetrics from "./catalog/serviceOperations.metrics.js";
 import professionalMetrics from "./catalog/professional.metrics.js";
 
 const CATALOGS = [
-  ticketMetrics,
-  slaMetrics,
+  ticketVolumeMetrics,
+  ticketBreakdownMetrics,
+  ticketFlowMetrics,
   slaPerformanceMetrics,
   serviceOperationsMetrics,
   professionalMetrics,

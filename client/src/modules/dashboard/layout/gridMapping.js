@@ -6,13 +6,26 @@ export const GRID_COLUMNS = 12;
 export const GRID_ROW_HEIGHT = 70;
 export const GRID_GAP = 16;
 
+/** Set on each grid item (the element the grid positions with a transform). */
+export const WIDGET_ID_ATTRIBUTE = "data-widget-id";
+
+/**
+ * Set on each widget's own root, inside its grid item. PDF export captures
+ * this element: it is not positioned by the grid, so it renders the same in
+ * the grid, the maximized dialog and the capture.
+ */
+export const WIDGET_ROOT_ATTRIBUTE = "data-widget-root";
+
 const BREAKPOINTS = [
   { maxWidth: 600, columns: 1 },
   { maxWidth: 900, columns: 6 },
 ];
 
-/** Minimum rows so each kind of content stays readable. */
-const MIN_ROWS = Object.freeze({ kpi: 2, table: 6, chart: 7 });
+/**
+ * Minimum rows so each kind of content stays readable. Charts and tables
+ * scale to their cell, so these are floors, not sizes.
+ */
+const MIN_ROWS = Object.freeze({ kpi: 2, table: 4, chart: 4 });
 
 export function columnsForWidth(width) {
   return BREAKPOINTS.find((breakpoint) => width < breakpoint.maxWidth)?.columns ?? GRID_COLUMNS;
@@ -50,7 +63,7 @@ export function toGridItem(widget, metric, columns) {
 
 /**
  * Grid items -> stored layout. Positions are scaled back to 12 columns and
- * `order` follows reading order, so the non-editing view matches the grid.
+ * `order` follows reading order (used for exports and "Manage widgets").
  */
 export function fromGridLayout(gridItems, currentLayout, columns) {
   const scale = GRID_COLUMNS / columns;

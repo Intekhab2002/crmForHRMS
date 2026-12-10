@@ -7,6 +7,7 @@
  * identifiers are interpolated.
  */
 import { getQueryExecutor } from "../../../database/queryExecutor.js";
+import { TICKET_STATUS } from "../../tickets/ticket.constants.js";
 
 export const run = (tx, text, values) => getQueryExecutor(tx).query(text, values);
 
@@ -33,12 +34,69 @@ export const statusCodeIn = (alias, placeholder) => `EXISTS (
     AND status_filter.code = ANY(${placeholder}::text[])
 )`;
 
-/** Ticket is not closed (the open backlog). */
-export const isOpenTicket = (alias = "t") => `NOT EXISTS (
-  SELECT 1 FROM ticket_statuses closed_status
-  WHERE closed_status.id = ${alias}.status_id
-    AND closed_status.code = 'CLOSED'
+/* ---------------------------------------------------------------------------
+ * Ticket status vocabulary
+ * ------------------------------------------------------------------------- */
+
+/** Status codes counted as "open" in KPIs such as "Open tickets created by me". */
+export const OPEN_STATUS_CODES = Object.freeze([TICKET_STATUS.OPEN]);
+
+/** Status codes that end a ticket's lifecycle. */
+export const CLOSED_STATUS_CODES = Object.freeze([TICKET_STATUS.CLOSED]);
+
+/** Every status except the closed ones: the active backlog. */
+export const ACTIVE_STATUS_CODES = Object.freeze(
+  Object.values(TICKET_STATUS).filter((code) => !CLOSED_STATUS_CODES.includes(code)),
+);
+
+const CLOSED_STATUS_IDS = `(
+  SELECT closed_lookup.id::text FROM ticket_statuses closed_lookup
+  WHERE closed_lookup.code IN (${CLOSED_STATUS_CODES.map((code) => `'${code}'`).join(", ")})
 )`;
+
+/**
+ * Status transitions recorded in `ticket_lifecycle_events` (`new_value` and
+ * `old_value` hold status ids): a ticket closing, and a closed ticket
+ * reopening.
+ */
+export const closedTransition = (e = "e") =>
+  `${e}.event_type = 'STATUS' AND ${e}.new_value IN ${CLOSED_STATUS_IDS}`;
+
+export const reopenedTransition = (e = "e") =>
+  `${e}.event_type = 'STATUS' AND ${e}.old_value IN ${CLOSED_STATUS_IDS} AND ${e}.new_value NOT IN ${CLOSED_STATUS_IDS}`;
+
+/* ---------------------------------------------------------------------------
+ * Time buckets
+ * ------------------------------------------------------------------------- */
+
+export const GRANULARITY = Object.freeze({ DAY: "day", WEEK: "week", MONTH: "month" });
+
+/** Longest period (days) still shown per day / per week. */
+const GRANULARITY_LIMITS = Object.freeze({ day: 45, week: 180 });
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Bucket size that keeps a trend readable: days for up to ~6 weeks, weeks
+ * for up to ~6 months, months beyond (and when the period is open-ended).
+ */
+export function granularityFor({ periodStart, periodEnd } = {}, now = new Date()) {
+  if (!periodStart) return GRANULARITY.MONTH;
+  const days = ((periodEnd ? new Date(periodEnd) : now) - new Date(periodStart)) / DAY_MS;
+  if (days <= GRANULARITY_LIMITS.day) return GRANULARITY.DAY;
+  if (days <= GRANULARITY_LIMITS.week) return GRANULARITY.WEEK;
+  return GRANULARITY.MONTH;
+}
+
+const GRANULARITIES = new Set(Object.values(GRANULARITY));
+
+/** `YYYY-MM-DD` start of the bucket containing `column`. */
+export function periodBucket(granularity, column) {
+  if (!GRANULARITIES.has(granularity)) throw new Error(`Unknown granularity '${granularity}'.`);
+  return `TO_CHAR(DATE_TRUNC('${granularity}', ${column}), 'YYYY-MM-DD')`;
+}
+
+/** Ticket is not closed (the open backlog). */
+export const isOpenTicket = (alias = "t") => `${alias}.status_id::text NOT IN ${CLOSED_STATUS_IDS}`;
 
 /**
  * Conditions for the global dashboard filters applied to a ticket alias.

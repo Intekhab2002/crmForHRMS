@@ -5,6 +5,7 @@
  * from the request. Filters use the same builder as every other dashboard
  * query, so the period and filter semantics are identical across dashboards.
  */
+import { TICKET_STATUS } from "../../tickets/ticket.constants.js";
 import {
   SqlParams,
   run,
@@ -50,6 +51,14 @@ const DIMENSIONS = Object.freeze({
   createdBy: user("created_by_user_id"),
 });
 
+const STATUS_CODES = Object.values(TICKET_STATUS);
+
+/**
+ * Tickets per value of a dimension, split by current status.
+ *
+ * Row: `{ key, filterValue, label, value, [statusCode]: count }`; `value` is
+ * the total, and `filterValue` is null for the "Not specified" bucket.
+ */
 export async function fetchDimensionDistribution(dimensionKey, filters = {}, tx = null) {
   const dimension = DIMENSIONS[dimensionKey];
   if (!dimension) {
@@ -63,8 +72,13 @@ export async function fetchDimensionDistribution(dimensionKey, filters = {}, tx 
   const { rows } = await run(
     tx,
     `
-      SELECT ${dimension.keyExpression} AS key, ${label} AS label, COUNT(*)::int AS value
+      SELECT
+        ${dimension.keyExpression} AS key,
+        ${label} AS label,
+        COUNT(*)::int AS value,
+        ${STATUS_CODES.map((code) => `COUNT(*) FILTER (WHERE status.code = '${code}')::int AS "${code}"`).join(", ")}
       FROM tickets t
+      INNER JOIN ticket_statuses status ON status.id = t.status_id
       LEFT JOIN contacts contact ON contact.id = t.contact_id
       ${dimension.join}
       ${whereSql(ticketConditions(scope, params))}
@@ -79,6 +93,7 @@ export async function fetchDimensionDistribution(dimensionKey, filters = {}, tx 
     label: row.label,
     value: Number(row.value ?? 0),
     filterValue: row.key ?? null,
+    ...Object.fromEntries(STATUS_CODES.map((code) => [code, Number(row[code] ?? 0)])),
   }));
 }
 

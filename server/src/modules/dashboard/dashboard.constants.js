@@ -41,7 +41,7 @@ export const DASHBOARD_PERMISSION = Object.freeze({
     RBAC_PERMISSIONS.DASHBOARD_AUDIT_READ,
 });
 
-export const DASHBOARD_LAYOUT_VERSION = 3;
+export const DASHBOARD_LAYOUT_VERSION = 4;
 
 export const DASHBOARD_GRID_COLUMNS = 12;
 
@@ -50,6 +50,8 @@ export const VISUALIZATION = Object.freeze({
   DONUT: "donut",
   BAR: "bar",
   LINE: "line",
+  /** Bars and lines sharing one category axis (series declare their `type`). */
+  COMBO: "combo",
   TABLE: "table",
   HISTOGRAM: "histogram",
   SCATTER: "scatter",

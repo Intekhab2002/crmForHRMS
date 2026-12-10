@@ -1,6 +1,6 @@
-import { Box } from "@mui/material";
-import { ResponsiveContainer, Tooltip, Treemap } from "recharts";
+import { Tooltip, Treemap } from "recharts";
 
+import ChartFrame from "./ChartFrame";
 import ChartTooltip from "./ChartTooltip";
 import { CATEGORICAL, CHROME } from "./chartColors";
 import { formatCount, getChartData, getRowSelection, truncateLabel } from "./chart.utils";
@@ -60,15 +60,12 @@ export default function TreemapChart({ metric, onSelectRow }) {
     .slice(0, 20);
 
   return (
-    <Box
+    <ChartFrame
       sx={{
-        width: "100%",
-        height: 300,
         "& .treemap-cell": { transition: "fill-opacity 120ms ease" },
         "& .treemap-cell:hover": { fillOpacity: 0.85 },
       }}
     >
-      <ResponsiveContainer width="100%" height="100%">
         <Treemap
           data={data}
           dataKey="size"
@@ -87,7 +84,6 @@ export default function TreemapChart({ metric, onSelectRow }) {
             )}
           />
         </Treemap>
-      </ResponsiveContainer>
-    </Box>
+    </ChartFrame>
   );
 }

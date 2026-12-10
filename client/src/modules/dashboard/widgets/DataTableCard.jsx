@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Box } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
 
 import MetricPanel from "./MetricPanel";
@@ -30,7 +31,8 @@ function buildColumns(metric, rows) {
   }));
 }
 
-export default function DataTableCard({ metric, viewMode, onViewChange, onOpenTickets, onSelectRow }) {
+/** Rows fill the widget's height; the page size follows it (autoPageSize). */
+export default function DataTableCard({ metric, viewMode, onViewChange, actions }) {
   const rows = useMemo(
     () =>
       (Array.isArray(metric.data) ? metric.data : []).map((row, index) => ({
@@ -40,15 +42,11 @@ export default function DataTableCard({ metric, viewMode, onViewChange, onOpenTi
     [metric.data, metric.code],
   );
   const columns = useMemo(() => buildColumns(metric, rows), [metric, rows]);
-  const selection = getRowSelection(metric, onSelectRow);
+  const selection = getRowSelection(metric, actions.selectRow);
 
   return (
-    <MetricPanel
-      metric={metric}
-      viewMode={viewMode}
-      onViewChange={onViewChange}
-      onOpenTickets={onOpenTickets}
-    >
+    <MetricPanel metric={metric} viewMode={viewMode} onViewChange={onViewChange} actions={actions}>
+      <Box sx={{ position: "relative", flex: 1, minHeight: 150 }}>
       <DataGrid
         rows={rows}
         columns={columns}
@@ -58,17 +56,16 @@ export default function DataTableCard({ metric, viewMode, onViewChange, onOpenTi
         onRowClick={selection ? ({ row }) => selection.select(row) : undefined}
         getRowClassName={({ row }) => (selection?.isSelectable(row) ? "drillable-row" : "")}
         hideFooterSelectedRowCount
-        pageSizeOptions={[5, 10, 25, 50]}
-        initialState={{ pagination: { paginationModel: { pageSize: 5, page: 0 } } }}
+        autoPageSize
         sx={{
-          flex: 1,
-          minHeight: 180,
-          minWidth: 0,
+          position: "absolute",
+          inset: 0,
           border: 0,
           "& .MuiDataGrid-columnHeaders": { backgroundColor: "action.hover" },
           "& .drillable-row": { cursor: "pointer" },
         }}
       />
+      </Box>
     </MetricPanel>
   );
 }

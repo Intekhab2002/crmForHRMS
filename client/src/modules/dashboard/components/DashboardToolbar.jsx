@@ -1,12 +1,53 @@
 import { useState } from "react";
-import { Alert, Button, Stack, Typography } from "@mui/material";
+import { Alert, Button, ListItemIcon, ListItemText, Menu, MenuItem, Stack, Typography } from "@mui/material";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
+import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
+import GridOnOutlinedIcon from "@mui/icons-material/GridOnOutlined";
+import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
 import WidgetsOutlinedIcon from "@mui/icons-material/WidgetsOutlined";
 
 import DashboardCustomizeMenu from "./DashboardCustomizeMenu";
+
+/** "Export" button: the whole dashboard as PDF (as shown) or Excel (as tables). */
+function ExportMenu({ exporting, onExportPdf, onExportExcel, disabled }) {
+  const [anchorEl, setAnchorEl] = useState(null);
+  const run = (action) => {
+    setAnchorEl(null);
+    action();
+  };
+
+  return (
+    <>
+      <Button
+        variant="outlined"
+        size="small"
+        startIcon={<FileDownloadOutlinedIcon />}
+        onClick={(event) => setAnchorEl(event.currentTarget)}
+        disabled={disabled || exporting}
+        aria-haspopup="menu"
+      >
+        {exporting ? "Exporting…" : "Export"}
+      </Button>
+      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}>
+        <MenuItem onClick={() => run(onExportPdf)}>
+          <ListItemIcon>
+            <PictureAsPdfOutlinedIcon fontSize="small" />
+          </ListItemIcon>
+          <ListItemText primary="PDF" secondary="The dashboard as shown" />
+        </MenuItem>
+        <MenuItem onClick={() => run(onExportExcel)}>
+          <ListItemIcon>
+            <GridOnOutlinedIcon fontSize="small" />
+          </ListItemIcon>
+          <ListItemText primary="Excel" secondary="Every metric as a table" />
+        </MenuItem>
+      </Menu>
+    </>
+  );
+}
 
 function subtitle({ generatedAt, saving, refreshing }) {
   const parts = [generatedAt ? `Updated ${new Date(generatedAt).toLocaleString()}` : "Loading dashboard"];
@@ -24,6 +65,7 @@ export default function DashboardToolbar({
   layoutState,
   onToggleWidget,
   onReset,
+  exportState,
 }) {
   const [menuAnchor, setMenuAnchor] = useState(null);
   const { layout, saving, saveError, isCustomizing, startCustomization, finishCustomization } = layoutState;
@@ -69,6 +111,14 @@ export default function DashboardToolbar({
           >
             {isCustomizing ? "Done" : "Customize"}
           </Button>
+          {!isCustomizing && (
+            <ExportMenu
+              exporting={exportState.busy}
+              onExportPdf={exportState.exportDashboardPdf}
+              onExportExcel={exportState.exportDashboardExcel}
+              disabled={!generatedAt}
+            />
+          )}
           <Button
             variant="outlined"
             size="small"

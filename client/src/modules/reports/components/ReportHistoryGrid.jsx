@@ -3,6 +3,11 @@ import { Box, Button, Stack, Tooltip } from "@mui/material";
 
 import LazyAppDataGrid from "../../../components/data-grid/LazyAppDataGrid";
 import { formatDate } from "../utils/reportFormatters";
+import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
+import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
+import TableViewOutlinedIcon from "@mui/icons-material/TableViewOutlined";
+import IconButton from "@mui/material/IconButton";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 
 /** Runs the worker may still be writing; the server refuses to delete them. */
 const IN_PROGRESS_STATUSES = new Set(["QUEUED", "PROCESSING"]);
@@ -43,42 +48,55 @@ export default function ReportHistoryGrid({
       {
         field: "actions",
         headerName: "Actions",
-        minWidth: canDelete ? 280 : 220,
+        minWidth: canDelete ? 180 : 150,
         sortable: false,
         filterable: false,
         renderCell: ({ row }) => {
           const inProgress = IN_PROGRESS_STATUSES.has(row.status);
 
           return (
-            <Stack direction="row" spacing={0.5} alignItems="center" height="100%">
-              <Button size="small" onClick={() => onView(row.id)}>
-                View
-              </Button>
+            <Stack
+              direction="row"
+              spacing={0.5}
+              alignItems="center"
+              height="100%"
+            >
+              <IconButton size="small" onClick={() => onView(row.id)}>
+                <VisibilityOutlinedIcon color="primary" />
+              </IconButton>
               {canDownload && row.status === "COMPLETED" && (
                 <>
-                  <Button size="small" onClick={() => onDownload(row.id, "pdf")}>
-                    PDF
-                  </Button>
-                  <Button size="small" onClick={() => onDownload(row.id, "xlsx")}>
-                    Excel
-                  </Button>
+                  <IconButton
+                    size="small"
+                    onClick={() => onDownload(row.id, "pdf")}
+                  >
+                    <PictureAsPdfOutlinedIcon color="warning" />
+                  </IconButton>
+                  <IconButton
+                    size="small"
+                    onClick={() => onDownload(row.id, "xlsx")}
+                  >
+                    <TableViewOutlinedIcon color="success" />
+                  </IconButton>
                 </>
               )}
               {canDelete && (
                 <Tooltip
-                  title={inProgress ? "Available once generation has finished" : ""}
+                  title={
+                    inProgress ? "Available once generation has finished" : ""
+                  }
                 >
                   {/* span keeps the tooltip working on a disabled button */}
                   <span>
-                    <Button
+                    <IconButton
                       size="small"
                       color="error"
                       disabled={inProgress}
                       onClick={() => onDelete(row)}
                       aria-label={`Delete report ${row.report_id}`}
                     >
-                      Delete
-                    </Button>
+                      <DeleteOutlinedIcon />
+                    </IconButton>
                   </span>
                 </Tooltip>
               )}

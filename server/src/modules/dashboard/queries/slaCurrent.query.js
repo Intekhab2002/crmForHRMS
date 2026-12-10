@@ -12,8 +12,6 @@ import {
   whereSql,
 } from "./sqlFilters.js";
 
-const RUNTIME_STATUSES = ["RUNNING", "PAUSED", "BREACHED", "COMPLETED", "STOPPED"];
-
 function currentScope(filters, params) {
   return [
     ...slaConditions(filters, params, { alias: "ts", periodColumn: null }),
@@ -22,38 +20,6 @@ function currentScope(filters, params) {
 }
 
 const FROM_CURRENT = "FROM ticket_sla ts INNER JOIN tickets t ON t.id = ts.ticket_id";
-
-export async function countCurrentStatus(filters, statuses, tx = null) {
-  const params = new SqlParams();
-  const conditions = currentScope(filters, params);
-  conditions.push(`ts.status = ANY(${params.add(statuses)}::text[])`);
-
-  const result = await run(
-    tx,
-    `SELECT COUNT(*)::int AS count ${FROM_CURRENT} ${whereSql(conditions)}`,
-    params.values,
-  );
-  return Number(result.rows[0]?.count || 0);
-}
-
-export async function fetchCurrentStatusDistribution(filters, tx = null) {
-  const params = new SqlParams();
-  const conditions = currentScope(filters, params);
-  conditions.push(`ts.status = ANY(${params.add(RUNTIME_STATUSES)}::text[])`);
-
-  const result = await run(
-    tx,
-    `
-      SELECT ts.status AS key, COUNT(*)::int AS value
-      ${FROM_CURRENT}
-      ${whereSql(conditions)}
-      GROUP BY ts.status
-      ORDER BY value DESC, key ASC
-    `,
-    params.values,
-  );
-  return result.rows.map((row) => ({ key: row.key, value: Number(row.value) }));
-}
 
 /**
  * Running SLAs whose remaining time is within the warning threshold:
@@ -83,8 +49,4 @@ export async function fetchSlaRiskExposure(filters, tx = null) {
   return { risk: Number(row.risk || 0), running: Number(row.running || 0) };
 }
 
-export default Object.freeze({
-  countCurrentStatus,
-  fetchCurrentStatusDistribution,
-  fetchSlaRiskExposure,
-});
+export default Object.freeze({ fetchSlaRiskExposure });

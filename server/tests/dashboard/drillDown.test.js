@@ -14,6 +14,7 @@ import {
   PERMISSION,
   TIME_PERIOD,
   VIZ,
+  VOLUME,
 } from "../../src/modules/dashboard/metrics/metricKit.js";
 import { resolveDrillDown } from "../../src/modules/dashboard/metrics/drillDown.js";
 import ticketValidator from "../../src/modules/tickets/ticket.validator.js";
@@ -77,14 +78,12 @@ test("period maps to the timestamp the metric's period applies to", () => {
   assert.deepEqual(created.departmentId, [DEPARTMENT]);
   assert.equal(created.slaStatus, undefined, "SLA filters do not affect ticket counts");
 
-  const running = metricRegistry.getMetric("sla.running");
-  const current = resolveDrillDown(running, ctxFor(FULL_FILTERS)).query;
-  assert.equal(current.createdAfter, undefined, "current-state metrics ignore the period");
-  assert.deepEqual(current.slaStatus, ["RUNNING"]);
+  const slaStatus = resolveDrillDown(metricRegistry.getMetric("tickets.sla_status"), ctxFor(FULL_FILTERS)).query;
+  assert.deepEqual(slaStatus.slaStatus, FULL_FILTERS.slaStatus, "SLA-aware ticket metrics forward SLA filters");
 });
 
 test("metric criteria intersect with dashboard filters", () => {
-  const myOpen = metricRegistry.getMetric("tickets.my_open");
+  const myOpen = metricRegistry.getMetric("tickets.my_assigned_open");
   const { query } = resolveDrillDown(myOpen, ctxFor(FULL_FILTERS));
   assert.deepEqual(query.statusCode, ["OPEN"]);
   assert.deepEqual(query.assignedUserId, [ACTOR]);
@@ -94,9 +93,27 @@ test("metric criteria intersect with dashboard filters", () => {
 
   const unassigned = resolveDrillDown(metricRegistry.getMetric("tickets.unassigned"), ctxFor({}));
   assert.deepEqual(unassigned.query, { assignment: "UNASSIGNED" });
+});
 
-  const related = resolveDrillDown(metricRegistry.getMetric("tickets.my_closed"), ctxFor({}));
-  assert.deepEqual(related.query, { involvedUserId: [ACTOR], statusCode: ["CLOSED"] });
+test("series drill-downs narrow the metric's query per series", () => {
+  const mine = resolveDrillDown(metricRegistry.getMetric("tickets.my_status"), ctxFor({}));
+  assert.deepEqual(mine.query, { involvedUserId: [ACTOR] }, "a row opens every ticket I am involved in");
+  assert.deepEqual(mine.series.created, { involvedUserId: [ACTOR], createdByUserId: [ACTOR] });
+  assert.deepEqual(mine.series.assigned, { involvedUserId: [ACTOR], assignedUserId: [ACTOR] });
+
+  const workload = resolveDrillDown(metricRegistry.getMetric("tickets.agent_workload"), ctxFor({ status: ["OPEN"] }));
+  assert.deepEqual(Object.keys(workload.series), ["OPEN"], "a series outside the status filter is not drillable");
+
+  for (const metric of drillableMetrics().filter((m) => m.drillDown.series)) {
+    for (const filters of [{}, FULL_FILTERS]) {
+      const drillDown = resolveDrillDown(metric, ctxFor(filters));
+      const seriesKeys = new Set(metric.chart.series.map((item) => item.dataKey));
+      for (const [dataKey, seriesQuery] of Object.entries(drillDown.series)) {
+        assert.ok(seriesKeys.has(dataKey), `${metric.code}: drill series '${dataKey}' is not a chart series`);
+        assertListAccepts(seriesQuery, `${metric.code} series ${dataKey}`);
+      }
+    }
+  }
 });
 
 test("metrics whose period the ticket list cannot express refuse to drill", () => {
@@ -105,9 +122,12 @@ test("metrics whose period the ticket list cannot express refuse to drill", () =
       defineMetric({
         code: "test.activated",
         name: "Test",
+        description: "Test metric.",
         permission: PERMISSION.SLA,
         visualization: VIZ.KPI,
         timePeriod: TIME_PERIOD.ACTIVATED,
+        docs: { calculation: "x", interpretation: "y" },
+        targets: VOLUME,
         resolve: () => 0,
         drillDown: drillToTickets({}),
       }),

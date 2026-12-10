@@ -6,7 +6,9 @@
  */
 import {
   SqlParams,
+  granularityFor,
   percent,
+  periodBucket,
   run,
   runBreached,
   runMet,
@@ -53,11 +55,15 @@ export async function fetchSlaOverview(filters, tx = null) {
   };
 }
 
-/** Monthly compliance and breach rates. */
+/**
+ * Met / breached runs and compliance per time bucket (bucket size from the
+ * period length, see `granularityFor`).
+ */
 export async function fetchSlaTrend(filters, tx = null) {
+  const granularity = granularityFor(filters);
   const { rows } = await queryRuns(filters, tx, () => `
     SELECT
-      TO_CHAR(DATE_TRUNC('month', r.activated_at), 'YYYY-MM-DD') AS period,
+      ${periodBucket(granularity, "r.activated_at")} AS period,
       COUNT(*) FILTER (WHERE ${runMet()})::int AS met,
       COUNT(*) FILTER (WHERE ${runBreached()})::int AS breached
     FROM scoped_runs r
@@ -65,17 +71,20 @@ export async function fetchSlaTrend(filters, tx = null) {
     ORDER BY 1
   `);
 
-  return rows.map((row) => {
-    const { met, breached, complianceRate } = withCompliance(row);
-    return {
-      period: row.period,
-      met,
-      breached,
-      eligible: met + breached,
-      complianceRate,
-      breachRate: percent(breached, met + breached),
-    };
-  });
+  return {
+    granularity,
+    rows: rows.map((row) => {
+      const { met, breached, complianceRate } = withCompliance(row);
+      return {
+        period: row.period,
+        met,
+        breached,
+        eligible: met + breached,
+        complianceRate,
+        breachRate: percent(breached, met + breached),
+      };
+    }),
+  };
 }
 
 /** How far breached runs overran their target (minutes). */
@@ -110,7 +119,7 @@ export async function fetchSlaBySeverity(filters, tx = null) {
       AVG(r.target_resolution_minutes) AS avg_target,
       AVG(r.elapsed_business_minutes) FILTER (WHERE ${runResolved()}) AS avg_consumed
     FROM scoped_runs r
-    LEFT JOIN ticket_severities sev ON sev.code = ${severityKey}
+    LEFT JOIN ticket_severities sev ON UPPER(sev.code) = UPPER(${severityKey})
     WHERE r.policy_snapshot->'policy'->>'durationFieldKey' = 'severity'
     GROUP BY 1, 2
     ORDER BY runs DESC, label ASC
@@ -182,20 +191,29 @@ export async function fetchResolutionDistribution(filters, tx = null) {
   }));
 }
 
-export async function fetchBreachesByPolicy(filters, tx = null) {
+/** Met / breached runs and compliance per SLA policy. */
+export async function fetchSlaByPolicy(filters, tx = null) {
   const { rows } = await queryRuns(filters, tx, () => `
     SELECT
       COALESCE(r.sla_policy_id::text, 'NONE') AS key,
       COALESCE(p.name, 'No policy') AS label,
-      COUNT(*)::int AS value
+      COUNT(*)::int AS runs,
+      COUNT(*) FILTER (WHERE ${runMet()})::int AS met,
+      COUNT(*) FILTER (WHERE ${runBreached()})::int AS breached,
+      AVG(r.elapsed_business_minutes) FILTER (WHERE ${runResolved()}) AS avg_resolution
     FROM scoped_runs r
     LEFT JOIN sla_policies p ON p.id = r.sla_policy_id
-    WHERE r.status = 'BREACHED'
     GROUP BY 1, 2
-    ORDER BY value DESC, label ASC
+    ORDER BY runs DESC, label ASC
   `);
 
-  return rows.map((row) => ({ ...row, value: Number(row.value) }));
+  return rows.map((row) => ({
+    key: row.key,
+    label: row.label,
+    runs: Number(row.runs),
+    ...withCompliance(row),
+    avgResolutionMinutes: toNumber(row.avg_resolution),
+  }));
 }
 
 export default Object.freeze({
@@ -205,5 +223,5 @@ export default Object.freeze({
   fetchSlaBySeverity,
   fetchSlaByAgent,
   fetchResolutionDistribution,
-  fetchBreachesByPolicy,
+  fetchSlaByPolicy,
 });

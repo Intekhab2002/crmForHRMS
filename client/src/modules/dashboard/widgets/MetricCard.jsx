@@ -5,6 +5,7 @@ import ErrorRoundedIcon from "@mui/icons-material/ErrorRounded";
 import WarningRoundedIcon from "@mui/icons-material/WarningRounded";
 
 import MetricInfo from "./MetricInfo";
+import WidgetMenu from "./WidgetMenu";
 import { STATUS_LABEL, getMetricStatus, getMetricStatusTone } from "../utils/metricStatus";
 import { formatValue } from "../utils/metricFormat";
 
@@ -56,19 +57,20 @@ const valueSx = (color) => ({
   fontVariantNumeric: "tabular-nums",
 });
 
-/** Caption under the value, from the metric's metadata. */
+/** Caption under the value: an error, or the basis the server worded for the value. */
 function caption(metric) {
   const { metadata = {} } = metric;
   if (metadata.error) return metadata.error.message;
   if (metadata.status === "UNAVAILABLE") return "Metric unavailable";
-  if (metadata.numerator !== undefined) {
-    return `${metadata.numerator} met / ${metadata.denominator ?? 0} eligible`;
-  }
-  return null;
+  return metadata.basis ?? null;
 }
 
-/** A single KPI: label, value colored by status, optional drill-down. */
-export default function MetricCard({ metric, onClick }) {
+/**
+ * A single KPI filling its widget: label, info and actions menu, then the
+ * value colored by status (clickable when it drills into tickets) beside its status badge.
+ */
+export default function MetricCard({ metric, actions }) {
+  const onClick = actions.openTickets;
   const theme = useTheme();
   const status = getMetricStatus(metric);
   const tone = getMetricStatusTone(status);
@@ -82,7 +84,10 @@ export default function MetricCard({ metric, onClick }) {
       variant="outlined"
       sx={{
         flex: 1,
+        height: "100%",
         minWidth: 0,
+        display: "flex",
+        flexDirection: "column",
         borderRadius: 3,
         borderTop: 3,
         borderTopColor: tone.mark,
@@ -96,8 +101,8 @@ export default function MetricCard({ metric, onClick }) {
         },
       }}
     >
-      <CardContent sx={{ p: { xs: 2, sm: 2.25 }, "&:last-child": { pb: { xs: 2, sm: 2.25 } } }}>
-        <Stack spacing={1.1} sx={{ minWidth: 0 }}>
+      <CardContent sx={{ flex: 1, display: "flex", p: { xs: 1.75, sm: 2 }, "&:last-child": { pb: { xs: 1.75, sm: 2 } } }}>
+        <Stack spacing={0.75} justifyContent="center" sx={{ flex: 1, minWidth: 0 }}>
           <Stack direction="row" alignItems="center" spacing={0.5} sx={{ minWidth: 0 }}>
             <Typography
               variant="body2"
@@ -110,28 +115,33 @@ export default function MetricCard({ metric, onClick }) {
               {metric.label}
             </Typography>
             <MetricInfo metric={metric} />
-            <StatusBadge status={status} tone={tone} />
+            <Box data-export-ignore sx={{ display: "flex", mr: -1 }}>
+              <WidgetMenu metric={metric} actions={actions} />
+            </Box>
           </Stack>
 
-          {clickable ? (
-            <ButtonBase
-              onClick={onClick}
-              aria-label={`View tickets for ${metric.label}`}
-              sx={{
-                alignSelf: "flex-start",
-                borderRadius: 1,
-                "&:focus-visible": { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 3 },
-              }}
-            >
-              <Typography variant="h4" component="span" sx={valueSx(valueColor)}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ minWidth: 0 }}>
+            {clickable ? (
+              <ButtonBase
+                onClick={onClick}
+                aria-label={`View tickets for ${metric.label}`}
+                sx={{
+                  alignSelf: "flex-start",
+                  borderRadius: 1,
+                  "&:focus-visible": { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 3 },
+                }}
+              >
+                <Typography variant="h4" component="span" sx={valueSx(valueColor)}>
+                  {value}
+                </Typography>
+              </ButtonBase>
+            ) : (
+              <Typography variant="h4" component="div" sx={valueSx(valueColor)}>
                 {value}
               </Typography>
-            </ButtonBase>
-          ) : (
-            <Typography variant="h4" component="div" sx={valueSx(valueColor)}>
-              {value}
-            </Typography>
-          )}
+            )}
+            <StatusBadge status={status} tone={tone} />
+          </Stack>
 
           {note && (
             <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>

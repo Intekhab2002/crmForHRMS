@@ -17,7 +17,7 @@ import { useNotification } from "../../../components/feedback";
 import { ticketService } from "../services/ticket.service";
 import { TICKET_EXPORT_CONFIG } from "../config/ticketExport.config";
 import { buildTicketExportPayload } from "../utils/ticketExportPayload";
-import { triggerBlobDownload } from "../utils/ticketExport";
+import { downloadBlob } from "../../../utils/fileDownload";
 
 const DEFAULT_MODE = "all";
 
@@ -73,7 +73,7 @@ export default function TicketExportDialog({
 
       const result = await ticketService.exportTickets(payload);
 
-      triggerBlobDownload(result.blob, result.filename || "tickets-export.csv");
+      downloadBlob(result.blob, result.filename || "tickets-export.csv");
 
       success("Ticket export downloaded successfully.");
       setModeOverride(null);

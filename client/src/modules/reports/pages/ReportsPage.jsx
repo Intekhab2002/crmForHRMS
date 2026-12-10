@@ -32,7 +32,7 @@ import { useReportRuns } from "../hooks/useReportRuns";
 import reportsApi from "../services/reports.api";
 import { REPORT_CONFIG } from "../config/reports.config";
 import { buildReportPayload } from "../utils/reportQueryParams";
-import { createDownload } from "../utils/reportFormatters";
+import { downloadBlob } from "../../../utils/fileDownload";
 
 const initialPeriod = {
   period: REPORT_CONFIG.defaultPeriod,
@@ -175,7 +175,7 @@ export default function ReportsPage() {
   async function handleDownload(runId, artifactType) {
     if (!canDownload) return;
     const artifact = await reportsApi.download(runId, artifactType);
-    createDownload(artifact.blob, artifact.fileName);
+    downloadBlob(artifact.blob, artifact.fileName);
   }
 
   async function handleConfirmDelete() {

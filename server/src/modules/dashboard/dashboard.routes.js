@@ -5,6 +5,8 @@
  *   GET  /dashboard/available
  *   GET  /dashboard/:type                       compute the dashboard
  *   GET  /dashboard/:type/metrics/:metricCode   compute one metric
+ *   GET  /dashboard/:type/export/excel          the dashboard as an Excel workbook
+ *   GET  /dashboard/:type/metrics/:metricCode/export/excel  one metric as Excel
  *   GET  /dashboard/:type/layout                the user's layout
  *   PUT  /dashboard/:type/layout                save the user's layout
  *   POST /dashboard/:type/layout/reset          restore the default layout
@@ -56,6 +58,14 @@ for (const dashboardType of DASHBOARD_TYPES) {
     query,
     validate(validator.metricCodeParamSchema, "params"),
     controller.metric,
+  );
+  router.get(`${base}/export/excel`, ...guard, query, controller.exportDashboard);
+  router.get(
+    `${base}/metrics/:metricCode/export/excel`,
+    ...guard,
+    query,
+    validate(validator.metricCodeParamSchema, "params"),
+    controller.exportMetric,
   );
   router.get(`${base}/layout`, ...guard, controller.layout);
   router.put(`${base}/layout`, ...guard, validate(validator.layoutSchema, "body"), controller.updateLayout);

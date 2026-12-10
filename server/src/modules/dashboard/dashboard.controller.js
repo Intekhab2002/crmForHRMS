@@ -27,6 +27,21 @@ const handle = (message, call) => async (req, res, next) => {
   }
 };
 
+/** Send a generated file; reports may hold confidential data, so never cache it. */
+const download = (call) => async (req, res, next) => {
+  try {
+    const { userId, permissions } = await requestContext(req);
+    const file = await call({ req, userId, permissions, dashboardType: req.dashboardType });
+    res.attachment(file.fileName);
+    res.setHeader("Content-Type", file.mimeType);
+    res.setHeader("Content-Length", file.buffer.length);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(file.buffer);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const available = handle("Dashboards retrieved successfully.", ({ permissions }) =>
   service.getAvailableDashboards({ permissions }),
 );
@@ -37,6 +52,20 @@ export const dashboard = handle("Dashboard retrieved successfully.", ({ req, use
 
 export const metric = handle("Metric retrieved successfully.", ({ req, userId, permissions, dashboardType }) =>
   service.getMetric({
+    dashboardType,
+    metricCode: req.validatedParams.metricCode,
+    filters: req.validatedQuery,
+    permissions,
+    actorUserId: userId,
+  }),
+);
+
+export const exportDashboard = download(({ req, userId, permissions, dashboardType }) =>
+  service.exportDashboardExcel({ dashboardType, filters: req.validatedQuery, permissions, actorUserId: userId }),
+);
+
+export const exportMetric = download(({ req, userId, permissions, dashboardType }) =>
+  service.exportMetricExcel({
     dashboardType,
     metricCode: req.validatedParams.metricCode,
     filters: req.validatedQuery,
@@ -57,4 +86,13 @@ export const resetLayout = handle("Dashboard layout reset successfully.", ({ use
   service.resetLayout({ dashboardType, userId, permissions }),
 );
 
-export default Object.freeze({ available, dashboard, metric, layout, updateLayout, resetLayout });
+export default Object.freeze({
+  available,
+  dashboard,
+  metric,
+  exportDashboard,
+  exportMetric,
+  layout,
+  updateLayout,
+  resetLayout,
+});

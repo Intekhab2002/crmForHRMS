@@ -10,7 +10,8 @@ const SWATCH = {
  * Interactive legend: each entry toggles its series. Identity is carried by
  * the swatch next to the label; the label itself stays in text color.
  *
- * @param {{ key: string, label: string, color: string, value?: string }[]} items
+ * @param {{ key: string, label: string, color: string, value?: string, shape?: "dot" | "line" }[]} items
+ * @param {"dot" | "line"} [shape] Default swatch; an item's own `shape` wins.
  */
 export default function ChartLegend({ items, hidden, onToggle, shape = "dot" }) {
   if (items.length < 2) return null;
@@ -52,7 +53,7 @@ export default function ChartLegend({ items, hidden, onToggle, shape = "dot" }) 
             <Box
               component="span"
               sx={{
-                ...SWATCH[shape],
+                ...SWATCH[item.shape ?? shape],
                 flexShrink: 0,
                 bgcolor: off ? "transparent" : item.color,
                 boxShadow: off ? `inset 0 0 0 1.5px ${item.color}` : "none",

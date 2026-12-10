@@ -53,3 +53,20 @@ function columnLetter(number) {
   }
   return value;
 }
+
+const SHEET_NAME_MAX = 31;
+const INVALID_SHEET_CHARS = /[\/?*[\]:]/g;
+
+/**
+ * A valid, unique worksheet name: Excel forbids `\ / ? * [ ] :` and names
+ * over 31 characters, and names must be unique within a workbook.
+ */
+export function uniqueSheetName(workbook, name) {
+  const base = String(name).replace(INVALID_SHEET_CHARS, " ").trim().slice(0, SHEET_NAME_MAX) || "Sheet";
+  let candidate = base;
+  for (let n = 2; workbook.getWorksheet(candidate); n += 1) {
+    const suffix = ` (${n})`;
+    candidate = `${base.slice(0, SHEET_NAME_MAX - suffix.length)}${suffix}`;
+  }
+  return candidate;
+}

@@ -8,11 +8,12 @@ const CHART_COMPONENTS = Object.freeze({
   donut: lazy(() => import("./DonutChart")),
   bar: lazy(() => import("./BarChart")),
   line: lazy(() => import("./LineChart")),
+  combo: lazy(() => import("./ComboChart")),
   histogram: lazy(() => import("./HistogramChart")),
   treemap: lazy(() => import("./TreemapChart")),
 });
 
-/** `onSelectRow(row)` is called when a drillable bucket is clicked. */
+/** `onSelectRow(row, seriesKey?)` is called when a drillable bucket (or one series of it) is clicked. */
 export default function DashboardChart({ metric, onSelectRow }) {
   const Chart = CHART_COMPONENTS[metric?.visualization];
 

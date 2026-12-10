@@ -9,7 +9,8 @@
  * Roles
  * - CATEGORICAL: identity of series/categories, assigned in fixed slot order.
  * - TONE: semantic series ("positive" = met/closed, "negative" = breached),
- *   declared on the server with `series(..., { tone })`.
+ *   declared on the server with `series(..., { tone })`; `{ colorKey }`
+ *   gives a series its entity color instead (e.g. a status code).
  * - CATEGORY_COLORS: well-known entities (ticket / SLA status) keep one color
  *   everywhere, whatever the data order.
  * - STATUS: KPI health. `mark` for dots/borders/fills, `text` (WCAG AA on
@@ -87,9 +88,13 @@ export const CHROME = Object.freeze({
   cursor: "rgba(47, 111, 219, 0.06)",
 });
 
-/** Color of the n-th series: its semantic tone, else the next categorical slot. */
+/**
+ * Color of the n-th series: its semantic tone, else its entity color (a
+ * "Closed" series matches the "Closed" donut slice), else the next
+ * categorical slot.
+ */
 export function seriesColor(series, index) {
-  return TONE[series?.tone] ?? CATEGORICAL[index % CATEGORICAL.length];
+  return TONE[series?.tone] ?? ENTITY_COLOR.get(series?.colorKey) ?? CATEGORICAL[index % CATEGORICAL.length];
 }
 
 /**

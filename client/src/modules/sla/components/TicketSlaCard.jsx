@@ -14,7 +14,6 @@ import { useSlaLiveClock } from "../hooks/useSlaLiveClock";
 import SlaCountdown from "./SlaCountdown";
 import SlaStatusBadge from "./SlaStatusBadge";
 import SlaDetailsDrawer from "./SlaDetailsDrawer";
-import { describeSlaDue } from "../utils/slaDue";
 import { formatClock, formatDurationMinutes } from "../utils/slaFormatters";
 
 const CLOCK_STATUSES = new Set(["RUNNING", "BREACHED", "PAUSED"]);
@@ -71,7 +70,7 @@ export default function TicketSlaCard({ ticketId, refreshKey = null }) {
     return loading ? (
       <MessageCard>Loading SLA…</MessageCard>
     ) : (
-      <MessageCard title="SLA">
+      <MessageCard>
         This ticket is not currently tracked by an SLA policy.
       </MessageCard>
     );
@@ -79,7 +78,7 @@ export default function TicketSlaCard({ ticketId, refreshKey = null }) {
 
   if (sla.status === "NOT_TRACKED") {
     return (
-      <MessageCard title="SLA">
+      <MessageCard>
         This ticket is not currently tracked by an SLA policy
         {live.elapsedSeconds > 0
           ? ` (business time already counted: ${formatClock(live.elapsedSeconds)}).`
@@ -87,11 +86,12 @@ export default function TicketSlaCard({ ticketId, refreshKey = null }) {
       </MessageCard>
     );
   }
-
-  const due = describeSlaDue(live);
   const progress =
     live.targetSeconds > 0
-      ? Math.min(100, Math.max(0, (live.elapsedSeconds / live.targetSeconds) * 100))
+      ? Math.min(
+          100,
+          Math.max(0, (live.elapsedSeconds / live.targetSeconds) * 100),
+        )
       : 0;
 
   return (
@@ -104,7 +104,9 @@ export default function TicketSlaCard({ ticketId, refreshKey = null }) {
             alignItems={{ xs: "flex-start", sm: "center" }}
             justifyContent="space-between"
           >
-            {CLOCK_STATUSES.has(live.status) ? <SlaCountdown live={live} /> : null}
+            {CLOCK_STATUSES.has(live.status) ? (
+              <SlaCountdown live={live} />
+            ) : null}
 
             <Stack
               direction="row"

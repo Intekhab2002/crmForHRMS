@@ -1,13 +1,16 @@
-import { IconButton, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from "@mui/material";
+import { Stack, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import BarChartOutlinedIcon from "@mui/icons-material/BarChartOutlined";
-import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 import TableViewOutlinedIcon from "@mui/icons-material/TableViewOutlined";
 
 import MetricInfo from "./MetricInfo";
+import WidgetMenu, { MaximizeButton } from "./WidgetMenu";
 import { VIEW_MODE } from "../config/metricModel";
 
-/** Title, info popover, "view tickets" action and the graph/table toggle. */
-export default function MetricHeader({ metric, viewMode, onViewChange, onOpenTickets }) {
+/**
+ * Title and info button on the left; graph/table toggle, maximize and the
+ * actions menu on the right. Controls are left out of PDF exports.
+ */
+export default function MetricHeader({ metric, viewMode, onViewChange, actions }) {
   const canToggle = metric.viewModes.includes(VIEW_MODE.GRAPH) && metric.viewModes.includes(VIEW_MODE.TABLE);
 
   return (
@@ -19,15 +22,7 @@ export default function MetricHeader({ metric, viewMode, onViewChange, onOpenTic
         <MetricInfo metric={metric} />
       </Stack>
 
-      <Stack direction="row" alignItems="center" spacing={0.5} sx={{ flexShrink: 0 }}>
-        {onOpenTickets && (
-          <Tooltip title="View tickets">
-            <IconButton size="small" onClick={onOpenTickets} aria-label={`View tickets for ${metric.label}`}>
-              <OpenInNewRoundedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        )}
-
+      <Stack direction="row" alignItems="center" spacing={0.25} sx={{ flexShrink: 0 }} data-export-ignore>
         {canToggle && (
           <ToggleButtonGroup
             size="small"
@@ -35,16 +30,18 @@ export default function MetricHeader({ metric, viewMode, onViewChange, onOpenTic
             value={viewMode}
             onChange={(_, next) => next && onViewChange?.(next)}
             aria-label={`${metric.label} view mode`}
-            sx={{ flexShrink: 0, "& .MuiToggleButton-root": { px: 1, minWidth: 34, borderRadius: 1.5 } }}
+            sx={{ mr: 0.5, "& .MuiToggleButton-root": { px: 0.75, py: 0.25, minWidth: 30, borderRadius: 1.5 } }}
           >
-            <ToggleButton value={VIEW_MODE.GRAPH} aria-label="Graph view">
-              <BarChartOutlinedIcon fontSize="small" />
+            <ToggleButton value={VIEW_MODE.GRAPH} aria-label="Graph view" title="Graph view">
+              <BarChartOutlinedIcon sx={{ fontSize: 18 }} />
             </ToggleButton>
-            <ToggleButton value={VIEW_MODE.TABLE} aria-label="Table view">
-              <TableViewOutlinedIcon fontSize="small" />
+            <ToggleButton value={VIEW_MODE.TABLE} aria-label="Table view" title="Table view">
+              <TableViewOutlinedIcon sx={{ fontSize: 18 }} />
             </ToggleButton>
           </ToggleButtonGroup>
         )}
+        <MaximizeButton metric={metric} onMaximize={actions.maximize} />
+        <WidgetMenu metric={metric} actions={actions} />
       </Stack>
     </Stack>
   );

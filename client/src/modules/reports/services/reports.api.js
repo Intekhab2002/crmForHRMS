@@ -1,4 +1,5 @@
 import apiClient from "../../../services/api/apiClient";
+import { fileNameFromDisposition } from "../../../utils/fileDownload";
 
 const BASE = "/reports";
 
@@ -47,9 +48,10 @@ export const reportsApi = Object.freeze({
       { responseType: "blob" },
     );
 
-    const disposition = response.headers["content-disposition"] || "";
-    const match = disposition.match(/filename="([^"]+)"/i);
-    const fileName = match?.[1] || `report-${runId}.${artifactType}`;
+    const fileName = fileNameFromDisposition(
+      response.headers["content-disposition"],
+      `report-${runId}.${artifactType}`,
+    );
 
     return {
       blob: response.data,

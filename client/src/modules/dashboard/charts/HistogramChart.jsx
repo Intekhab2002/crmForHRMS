@@ -1,16 +1,8 @@
 import { useMemo } from "react";
-import { Box } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import {
-  Bar,
-  BarChart as RechartsBarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { Bar, BarChart as RechartsBarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 
+import ChartFrame from "./ChartFrame";
 import ChartTooltip from "./ChartTooltip";
 import { CHROME, seriesColor } from "./chartColors";
 import { formatCount, getChartData } from "./chart.utils";
@@ -31,8 +23,7 @@ export default function HistogramChart({ metric }) {
   }));
 
   return (
-    <Box sx={{ width: "100%", height: 270 }}>
-      <ResponsiveContainer width="100%" height="100%">
+    <ChartFrame>
         <RechartsBarChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }} barCategoryGap={2}>
           <CartesianGrid stroke={CHROME.grid} vertical={false} />
           <XAxis dataKey="label" tick={axisTick} axisLine={{ stroke: CHROME.axis }} tickLine={false} tickMargin={8} />
@@ -48,7 +39,6 @@ export default function HistogramChart({ metric }) {
           <Tooltip cursor={{ fill: CHROME.cursor }} content={(props) => <ChartTooltip {...props} seriesByKey={seriesByKey} />} />
           <Bar dataKey="value" name={series.name || "Count"} fill={color} radius={[4, 4, 0, 0]} activeBar={{ fillOpacity: 0.82 }} />
         </RechartsBarChart>
-      </ResponsiveContainer>
-    </Box>
+    </ChartFrame>
   );
 }

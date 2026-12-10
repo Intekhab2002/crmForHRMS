@@ -19,10 +19,31 @@ const ACTION_SECTIONS = [
 
 const EXPECTED_VALUES = [
   ["idealValue", "Ideal value", "success"],
-  ["minimum", "Minimum acceptable", "info"],
-  ["maximum", "Maximum acceptable", "warning"],
+  ["minimum", "Minimum", "info"],
+  ["maximum", "Maximum", "warning"],
   ["target", "Target", "primary"],
 ];
+
+/** Numbers are formatted in the metric's unit; descriptions are shown as written. */
+const isNumeric = (value) => typeof value === "number" || (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)));
+
+function ExpectedValue({ title, value, unit, color }) {
+  const numeric = isNumeric(value);
+  return (
+    <Stack direction="row" justifyContent="space-between" alignItems={numeric ? "center" : "flex-start"} spacing={2}>
+      <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>
+        {title}
+      </Typography>
+      {numeric ? (
+        <Chip size="small" variant="outlined" color={color} label={formatValue(Number(value), unit)} sx={{ fontWeight: 700 }} />
+      ) : (
+        <Typography variant="body2" fontWeight={600} textAlign="right" sx={{ overflowWrap: "anywhere" }}>
+          {value}
+        </Typography>
+      )}
+    </Stack>
+  );
+}
 
 function Section({ title, text }) {
   if (!hasValue(text)) return null;
@@ -63,6 +84,7 @@ export default function MetricInfo({ metric }) {
           }}
           aria-label={`About ${label}`}
           aria-haspopup="dialog"
+          data-export-ignore
           aria-expanded={Boolean(anchorEl)}
           sx={{ width: 28, height: 28, flexShrink: 0, color: "text.secondary", "&:hover": { color: "primary.main" } }}
         >
@@ -113,18 +135,7 @@ export default function MetricInfo({ metric }) {
                 Expected values
               </Typography>
               {expected.map(([key, title, color]) => (
-                <Stack key={key} direction="row" justifyContent="space-between" alignItems="center" spacing={2}>
-                  <Typography variant="body2" color="text.secondary">
-                    {title}
-                  </Typography>
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    color={color}
-                    label={formatValue(info[key], metric.unit)}
-                    sx={{ fontWeight: 700 }}
-                  />
-                </Stack>
+                <ExpectedValue key={key} title={title} value={info[key]} unit={metric.unit ?? "count"} color={color} />
               ))}
             </>
           ) : (

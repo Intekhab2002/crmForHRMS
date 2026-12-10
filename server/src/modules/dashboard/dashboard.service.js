@@ -6,6 +6,8 @@
 import AppError from "../../helpers/AppError.js";
 import logger from "../../config/logger.js";
 import { DASHBOARDS, getDashboardDefinition } from "./dashboards/index.js";
+import { buildDashboardWorkbook, exportFileName, XLSX_MIME_TYPE } from "./export/dashboardWorkbook.js";
+import filterLabelsQuery from "./queries/filterLabels.query.js";
 import layoutService from "./layout/layout.service.js";
 import { createMetricContext } from "./metrics/metricContext.js";
 import metricRegistry from "./metrics/metricRegistry.js";
@@ -144,6 +146,37 @@ export async function getMetric({ dashboardType, metricCode, filters: input, per
   };
 }
 
+/* ---------------------------------------------------------------------------
+ * Excel export: the computed metrics as tables (see export/dashboardWorkbook.js)
+ * ------------------------------------------------------------------------- */
+
+async function toExcel({ dashboard, filters, generatedAt, metrics }, { title, fileLabel, tx }) {
+  const buffer = await buildDashboardWorkbook({
+    dashboard,
+    filters,
+    generatedAt,
+    metrics,
+    title,
+    filterLabels: await filterLabelsQuery.fetchFilterLabels(filters, tx),
+  });
+  return { fileName: exportFileName(fileLabel, generatedAt), mimeType: XLSX_MIME_TYPE, buffer };
+}
+
+/** The dashboard (visible widgets, or `filters.widgets`) as an Excel workbook. */
+export async function exportDashboardExcel({ tx = null, ...request }) {
+  const result = await getDashboard({ ...request, tx });
+  return toExcel(result, { fileLabel: `${result.dashboard.name}-dashboard`, tx });
+}
+
+/** One metric as an Excel workbook. */
+export async function exportMetricExcel({ tx = null, ...request }) {
+  const result = await getMetric({ ...request, tx });
+  return toExcel(
+    { ...result, metrics: [result.metric] },
+    { title: `${result.metric.label} (${result.dashboard.name} dashboard)`, fileLabel: result.metric.label, tx },
+  );
+}
+
 export async function getLayout({ dashboardType, userId, permissions, tx = null }) {
   const dashboard = requireDashboard(dashboardType, permissions);
   return presentLayout(dashboard, await layoutService.resolveLayout(dashboard, userId, tx), permissions);
@@ -163,6 +196,8 @@ export default Object.freeze({
   getAvailableDashboards,
   getDashboard,
   getMetric,
+  exportDashboardExcel,
+  exportMetricExcel,
   getLayout,
   saveLayout,
   resetLayout,

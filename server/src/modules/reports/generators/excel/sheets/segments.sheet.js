@@ -3,7 +3,7 @@ import {
   setupSheet,
   addRows,
   formatDateColumns,
-} from "./_sheet.utils.js";
+} from "../../../../../helpers/excelSheet.js";
 import { segmentLabelsById } from "../../../utils/segments.js";
 
 export function buildSegmentsSheet(workbook, data) {

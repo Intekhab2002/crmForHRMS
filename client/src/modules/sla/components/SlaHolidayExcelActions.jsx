@@ -6,24 +6,11 @@ import CanAccess from "../../../components/rbac/CanAccess";
 import slaApi from "../services/sla.api";
 import { SLA_PERMISSIONS } from "../config/sla.config";
 import { getSlaErrorMessage, getSlaValidationErrors } from "../utils/slaErrors";
+import { downloadBlob } from "../../../utils/fileDownload";
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
-
-function triggerBlobDownload(blob, filename) {
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-
-  window.setTimeout(() => window.URL.revokeObjectURL(url), 0);
-}
 
 export default function SlaHolidayExcelActions({
   calendarId,
@@ -48,7 +35,7 @@ export default function SlaHolidayExcelActions({
           ? response.data
           : new Blob([response?.data], { type: contentType });
 
-      triggerBlobDownload(blob, `sla-holidays-${year}-template.xlsx`);
+      downloadBlob(blob, `sla-holidays-${year}-template.xlsx`);
     } catch (error) {
       setMessage({
         severity: "error",

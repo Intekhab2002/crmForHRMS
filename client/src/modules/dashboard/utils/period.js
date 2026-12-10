@@ -53,3 +53,15 @@ export function toLocalInput(iso) {
 export function fromLocalInput(value) {
   return value ? new Date(value).toISOString() : undefined;
 }
+
+const DATE_LABEL = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+/** "Last 30 days", or "1 Nov 2026 – 10 Dec 2026" for a custom period (end is exclusive). */
+export function describePeriod(filters, now = new Date()) {
+  const preset = matchPreset(filters, now);
+  if (preset !== "custom") return PERIOD_PRESETS.find((item) => item.id === preset).label;
+
+  const start = filters.periodStart ? DATE_LABEL.format(new Date(filters.periodStart)) : "the beginning";
+  const end = filters.periodEnd ? DATE_LABEL.format(new Date(new Date(filters.periodEnd).getTime() - 1)) : "now";
+  return `${start} – ${end}`;
+}

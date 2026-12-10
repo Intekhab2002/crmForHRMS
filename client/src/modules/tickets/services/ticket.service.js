@@ -7,7 +7,7 @@ import {
   mapLifecycleFromApi,
   mapCommentsFromApi,
 } from "../utils/ticketMappers";
-import { getExportFilename } from "../utils/ticketExport";
+import { fileNameFromDisposition } from "../../../utils/fileDownload";
 import { getTicketFields } from "../../../config/ticket.config";
 
 function getErrorMessage(error, fallback) {
@@ -218,7 +218,7 @@ export const ticketService = {
 
     return {
       blob: response.data,
-      filename: getExportFilename(
+      filename: fileNameFromDisposition(
         response.headers["content-disposition"],
         fallbackFilename,
       ),

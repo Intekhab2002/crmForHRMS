@@ -20,13 +20,20 @@ import {
  * @param {string} [options.createdBy]   User who created the ticket.
  * @param {string} [options.relatedTo]   User who created OR is assigned.
  * @param {boolean} [options.unassigned]
+ * @param {string[]} [options.slaStatuses] Current SLA status of the ticket.
  */
 export async function countTickets(filters, options = {}, tx = null) {
   const params = new SqlParams();
   const conditions = ticketConditions(filters, params);
-  const { statusCodes, assignedTo, createdBy, relatedTo, unassigned } = options;
+  const { statusCodes, assignedTo, createdBy, relatedTo, unassigned, slaStatuses } = options;
 
   if (statusCodes?.length) conditions.push(statusCodeIn("t", params.add(statusCodes)));
+  if (slaStatuses?.length) {
+    conditions.push(`EXISTS (
+      SELECT 1 FROM ticket_sla sla_filter
+      WHERE sla_filter.ticket_id = t.id AND sla_filter.status = ANY(${params.add(slaStatuses)}::text[])
+    )`);
+  }
   if (assignedTo) conditions.push(`t.assigned_user_id = ${params.add(assignedTo)}::uuid`);
   if (createdBy) conditions.push(`t.created_by_user_id = ${params.add(createdBy)}::uuid`);
   if (unassigned) conditions.push("t.assigned_user_id IS NULL");
@@ -41,59 +48,6 @@ export async function countTickets(filters, options = {}, tx = null) {
     params.values,
   );
   return Number(result.rows[0]?.count || 0);
-}
-
-/** Rows: `{ key: code, filterValue: id, label, value }`. */
-async function distributionBy(lookupTable, column, filters, tx) {
-  const params = new SqlParams();
-  const result = await run(
-    tx,
-    `
-      SELECT
-        lookup.code AS key,
-        lookup.id::text AS "filterValue",
-        lookup.name AS label,
-        COUNT(*)::int AS value
-      FROM tickets t
-      INNER JOIN ${lookupTable} lookup ON lookup.id = t.${column}
-      ${whereSql(ticketConditions(filters, params))}
-      GROUP BY lookup.id, lookup.code, lookup.name
-      ORDER BY value DESC, label ASC
-    `,
-    params.values,
-  );
-  return result.rows.map((row) => ({ ...row, value: Number(row.value) }));
-}
-
-export const fetchStatusDistribution = (filters, tx = null) =>
-  distributionBy("ticket_statuses", "status_id", filters, tx);
-
-export const fetchSeverityDistribution = (filters, tx = null) =>
-  distributionBy("ticket_severities", "severity_id", filters, tx);
-
-/** Daily tickets created, and how many of those are now closed. */
-export async function fetchCreatedClosedTrend(filters, tx = null) {
-  const params = new SqlParams();
-  const result = await run(
-    tx,
-    `
-      SELECT
-        TO_CHAR(DATE_TRUNC('day', t.created_at), 'YYYY-MM-DD') AS date,
-        COUNT(*)::int AS created,
-        COUNT(*) FILTER (WHERE s.code = 'CLOSED')::int AS closed
-      FROM tickets t
-      INNER JOIN ticket_statuses s ON s.id = t.status_id
-      ${whereSql(ticketConditions(filters, params))}
-      GROUP BY 1
-      ORDER BY 1
-    `,
-    params.values,
-  );
-  return result.rows.map((row) => ({
-    date: row.date,
-    created: Number(row.created),
-    closed: Number(row.closed),
-  }));
 }
 
 export async function fetchMyTickets(filters, userId, tx = null, limit = 10) {
@@ -121,8 +75,5 @@ export async function fetchMyTickets(filters, userId, tx = null, limit = 10) {
 
 export default Object.freeze({
   countTickets,
-  fetchStatusDistribution,
-  fetchSeverityDistribution,
-  fetchCreatedClosedTrend,
   fetchMyTickets,
 });

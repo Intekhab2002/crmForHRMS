@@ -6,13 +6,14 @@ import { EmptyMetricState, MetricErrorState } from "./WidgetStates";
 
 /**
  * Card shell for chart and table widgets: header (title, info, view
- * toggle), then the error / empty state or the content.
+ * toggle, actions), then the error / empty state or the content, filling
+ * the height of the widget.
  */
 export default function MetricPanel({
   metric,
   viewMode,
   onViewChange,
-  onOpenTickets,
+  actions,
   accent = STATUS.neutral.mark,
   children,
 }) {
@@ -25,7 +26,10 @@ export default function MetricPanel({
       sx={{
         display: "flex",
         flexDirection: "column",
+        flex: 1,
+        height: "100%",
         minWidth: 0,
+        minHeight: 0,
         overflow: "hidden",
         borderRadius: 3,
         boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)",
@@ -33,15 +37,18 @@ export default function MetricPanel({
         borderTopColor: accent,
       }}
     >
-      <CardContent sx={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, p: 2, "&:last-child": { pb: 2 } }}>
-        <Stack spacing={1.5} sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <MetricHeader
-            metric={metric}
-            viewMode={viewMode}
-            onViewChange={onViewChange}
-            onOpenTickets={onOpenTickets}
-          />
-          {error ? <MetricErrorState message={error.message} /> : hasData ? children : <EmptyMetricState />}
+      <CardContent
+        sx={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, p: 2, "&:last-child": { pb: 1.5 } }}
+      >
+        <Stack spacing={1} sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <MetricHeader metric={metric} viewMode={viewMode} onViewChange={onViewChange} actions={actions} />
+          {error ? (
+            <MetricErrorState message={error.message} />
+          ) : hasData ? (
+            <Stack sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>{children}</Stack>
+          ) : (
+            <EmptyMetricState />
+          )}
         </Stack>
       </CardContent>
     </Card>

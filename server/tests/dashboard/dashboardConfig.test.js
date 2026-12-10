@@ -6,7 +6,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { DASHBOARDS } from "../../src/modules/dashboard/dashboards/index.js";
-import { DASHBOARD_TYPES } from "../../src/modules/dashboard/dashboard.constants.js";
+import { DASHBOARD_TYPE, DASHBOARD_TYPES, VISUALIZATION } from "../../src/modules/dashboard/dashboard.constants.js";
+import { PERMISSION, defineMetric, VIZ } from "../../src/modules/dashboard/metrics/metricKit.js";
+import { granularityFor } from "../../src/modules/dashboard/queries/sqlFilters.js";
 import metricRegistry from "../../src/modules/dashboard/metrics/metricRegistry.js";
 import { createMetricContext } from "../../src/modules/dashboard/metrics/metricContext.js";
 import {
@@ -27,6 +29,53 @@ test("every dashboard type has a definition whose widgets reference known metric
       assert.ok(metricRegistry.getMetric(widget.id), `${type}: unknown metric ${widget.id}`);
     }
   }
+});
+
+test("every metric documents how to read it and its expected values", () => {
+  for (const metric of metricRegistry.listMetrics()) {
+    assert.ok(metric.description, `${metric.code}: description`);
+    assert.ok(metric.docs.calculation && metric.docs.interpretation, `${metric.code}: calculation / interpretation`);
+    for (const field of ["idealValue", "minimum", "maximum"]) {
+      assert.notEqual(metric.targets?.[field], undefined, `${metric.code}: targets.${field}`);
+    }
+  }
+
+  assert.throws(
+    () => defineMetric({ code: "x", name: "X", description: "X", permission: PERMISSION.TICKET, visualization: VIZ.KPI, resolve: () => 0 }),
+    /missing documentation: docs.calculation, docs.interpretation, targets.idealValue/,
+  );
+});
+
+test("chart hints are consistent with the chart type", () => {
+  for (const metric of metricRegistry.listMetrics()) {
+    const series = metric.chart?.series ?? [];
+    if (metric.visualization === VISUALIZATION.COMBO) {
+      assert.ok(series.length && series.every((item) => item.mark), `${metric.code}: combo series need a mark`);
+    }
+    if (metric.chart?.stacked) assert.ok(series.length > 1, `${metric.code}: stacking needs several series`);
+    for (const line of metric.chart?.referenceLines ?? []) {
+      assert.equal(typeof line.value, "number", `${metric.code}: reference line value`);
+    }
+    const columns = metric.table?.columns ?? [];
+    assert.equal(new Set(columns.map((c) => c.field)).size, columns.length, `${metric.code}: duplicate table column`);
+  }
+});
+
+test("the client-facing professional dashboard exposes no SLA metric", () => {
+  for (const widget of DASHBOARDS[DASHBOARD_TYPE.PROFESSIONAL].widgets) {
+    assert.notEqual(metricRegistry.getMetric(widget.id).permission, PERMISSION.SLA, widget.id);
+  }
+});
+
+test("trend granularity follows the period length", () => {
+  const span = (days) => ({
+    periodStart: "2026-01-01T00:00:00.000Z",
+    periodEnd: new Date(Date.parse("2026-01-01T00:00:00.000Z") + days * 86_400_000).toISOString(),
+  });
+  assert.equal(granularityFor(span(30)), "day");
+  assert.equal(granularityFor(span(90)), "week");
+  assert.equal(granularityFor(span(365)), "month");
+  assert.equal(granularityFor({}), "month", "an open-ended period is shown per month");
 });
 
 test("every default layout is valid and fits the grid", () => {

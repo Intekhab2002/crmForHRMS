@@ -1,3 +1,8 @@
+/**
+ * Browser file downloads: save a Blob under a file name, and read the file
+ * name a server sent in `Content-Disposition` (plain or RFC 6266 encoded).
+ */
+
 function decodeContentDispositionFilename(value) {
   if (!value) return null;
 
@@ -15,11 +20,13 @@ function decodeContentDispositionFilename(value) {
   return plain?.[1]?.trim() || null;
 }
 
-export function getExportFilename(contentDisposition, fallback) {
+/** File name from a `Content-Disposition` header, else `fallback`. */
+export function fileNameFromDisposition(contentDisposition, fallback) {
   return decodeContentDispositionFilename(contentDisposition) || fallback;
 }
 
-export function triggerBlobDownload(blob, filename) {
+/** Save `blob` as `filename` through a temporary link. */
+export function downloadBlob(blob, filename) {
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
 
